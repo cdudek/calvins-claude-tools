@@ -19,7 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cleanup, cli_go, ledger, models, repos, ui
+from factory_engine import cleanup, cli_go, ledger, models, repos, ui, waits
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.end import cmd_end, ended, free_folders, hold_folders
@@ -581,7 +581,7 @@ def _resume_claimed(
         store.update(park)
         print(f"{run_id}: parked: {why}")
         return 1
-    if rec.status == PARK and not (environment_park(rec.reason) and not open_question(rec)):
+    if rec.status == PARK and (not environment_park(rec.reason) or waits.holds(rec)):
         print(f"{run_id}: parked: {rec.reason}")
         if q := open_question(rec):
             print(f"answer it first: factory answer {ident} {q['id']}=<option> --rev {q['digest']}")

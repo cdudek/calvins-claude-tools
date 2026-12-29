@@ -78,11 +78,10 @@ from typing import Any
 
 import jsonschema
 
-from factory_engine import retro
+from factory_engine import retro, waits
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.ports import PendingJob, Ports, Result, StepCall
-from factory_engine.questions import OPEN
 from factory_engine.record import RUNNING, RunRecord, engine_revision
 from factory_engine.refs import evaluate, is_ref, parse_predicate, resolve
 from factory_engine.schema import (
@@ -253,7 +252,7 @@ class Executor:
             raise StoreError("no run record: call start() first")
         if rec.status == DONE or (rec.status in (BLOCKED, PARK) and not resume):
             return rec
-        if rec.status == PARK and any(q.get("status") == OPEN for q in rec.questions):
+        if rec.status == PARK and waits.holds(rec):
             return rec  # it waits on its own question
         was = rec
         if rec.status in (BLOCKED, PARK):

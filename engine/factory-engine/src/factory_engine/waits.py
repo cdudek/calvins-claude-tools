@@ -1,8 +1,9 @@
 """What a stopped run waits for, as data: `RunRecord.waits`.
 
 `environment` and `merge` end by themselves, so they are no question. When what they wait for has
-changed (disk space, a login, a container runtime, a merged pull request, a new engine), the
-watcher takes the run up again, once for each change; the same stop after that is a question.
+changed (disk space, a login, a container runtime, a merged pull request), the watcher takes the
+run up again, once for each change; the same stop after that is a question, and so is a machine
+problem no look can tell the end of. A new engine takes up a question it may retry.
 `measurement` (a person has to do or look at something), `permission` and `decision` are the
 owner's and are asked once."""
 
@@ -14,11 +15,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from factory_engine.record import RunRecord, engine_revision
+from factory_engine.record import RUNNING, RunRecord, engine_revision
 from factory_engine.schema import BLOCKED, PARK
 from factory_engine.stepkit.checks import environment_park, noise
 from factory_engine.stepkit.receipts import PR_URL, WAITING_FOR_MERGE, WAITS_FOR_PERSON
 
+STOP, OPEN, SUPERSEDED = "stop", "open", "superseded"  # a question's kind and two of its states
 ENVIRONMENT, MERGE = "environment", "merge"
 MEASUREMENT, PERMISSION, DECISION = "measurement", "permission", "decision"
 ITSELF = (ENVIRONMENT, MERGE)  # what ends without the owner deciding anything
@@ -39,10 +41,15 @@ LOOKS = {
 _WHERE = re.compile(r"\b(M\w+) (?:park|blocked): `?([\w-]+)")
 
 
-def place(r: RunRecord) -> str:
+def place(step: str, reason: str) -> str:
     """Where the run stopped: its step, and the milestone and its step when that is a child's."""
-    inner = _WHERE.search(r.reason)
-    return " ".join([r.current or "the run", *(inner.groups() if inner else ())])
+    inner = _WHERE.search(reason)
+    return " ".join([step or "the run", *(inner.groups() if inner else ())])
+
+
+def itself(w: dict[str, Any]) -> bool:
+    """The stop ends without the owner, and a look can tell when."""
+    return w.get("kind") in ITSELF and bool(w.get("until"))
 
 
 def of(r: RunRecord) -> dict[str, Any]:
@@ -62,8 +69,18 @@ def of(r: RunRecord) -> dict[str, Any]:
         kind = PERMISSION
     else:
         kind = DECISION
-    return {"kind": kind, "at": place(r), "until": until, "engine": engine_revision(),
-            "why": noise(" ".join(r.reason.lower().split()))[:300]}  # fmt: skip
+    why = noise(" ".join(r.reason.lower().split()))[:300]
+    if kind == MERGE:  # the wait for another pull request is another stop
+        why = " ".join([*sorted(until), why])
+    return {"kind": kind, "at": place(r.current or "", r.reason), "until": until,
+            "engine": engine_revision(), "why": why}  # fmt: skip
+
+
+def holds(r: RunRecord) -> bool:
+    """An open question keeps this stopped run where it is. One about a finding does not hold a
+    run that waits for its machine."""
+    open_ = [q for q in r.questions if q["status"] == OPEN]
+    return any(q["kind"] == STOP for q in open_) or bool(open_) and not itself(of(r))
 
 
 def _ok(argv: list[str]) -> bool:
@@ -77,11 +94,7 @@ def met(
     repo: Path, w: dict[str, Any], merged: Callable[[str], bool],
     works: Callable[[list[str]], bool] = _ok, free: Callable[[Path], int] | None = None,
 ) -> str:  # fmt: skip
-    """What has changed so that the stop `w` may be over, "" when nothing has. A new engine counts
-    for every stop it may retry; the caller knows which those are."""
-    # read from the disk each time: a watcher outlives the installation it started with
-    if w.get("engine") and w["engine"] != (now := engine_revision.__wrapped__()):
-        return f"engine {now}"
+    """What has changed so that the stop `w` is over, "" when nothing has."""
     until = list(w.get("until") or [])
     if w.get("kind") == MERGE:
         return f"merged {' '.join(until)}" if until and all(map(merged, until)) else ""
@@ -94,6 +107,13 @@ def met(
     return until[0] if works(LOOKS[until[0]]) else ""
 
 
+def new_engine(w: dict[str, Any]) -> str:
+    """The engine that is installed now, when the stop was made by another one."""
+    # read from the disk each time: a watcher outlives the installation it started with
+    now = engine_revision.__wrapped__()
+    return f"engine {now}" if w.get("engine") and w["engine"] != now else ""
+
+
 def key(w: dict[str, Any], change: str) -> str:
     """One start for each change of a condition: this stop, and what changed."""
     return f"{w.get('at')}|{w.get('why')}|{change}"
@@ -103,3 +123,13 @@ def again(r: RunRecord) -> bool:
     """This stop came back after the engine had gone on from it by itself: now it is asked."""
     w = of(r)
     return any(k.startswith(f"{w.get('at')}|{w.get('why')}|") for k in r.went_on)
+
+
+def reopen_merged(r: RunRecord) -> None:
+    """Every pull request the run waited for is merged: it goes on as after an owner's retry, and
+    the change is spent in the same write."""
+    r.went_on.append(key(of(r), "merged"))
+    for q in r.questions:
+        if q["kind"] == STOP and q["status"] == OPEN:
+            q["status"] = SUPERSEDED
+    r.status, r.reason, r.reopened = RUNNING, "", True

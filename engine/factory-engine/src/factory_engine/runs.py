@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import board, ledger, repos
-from factory_engine.questions import ANSWERED, OPEN, short
+from factory_engine.questions import ANSWERED, OPEN, STOP, short
 from factory_engine.record import RunRecord
 from factory_engine.store import GitRefStore, StoreError
 
@@ -59,7 +59,9 @@ def find_run(repo: Path, ident: str) -> tuple[str, RunRecord]:
 
 def open_question(rec: RunRecord) -> dict[str, Any] | None:
     stopped = rec.status in ("blocked", "park")
-    return next((q for q in rec.questions if stopped and q["status"] == OPEN), None)
+    open_ = [q for q in rec.questions if stopped and q["status"] == OPEN]
+    # its stop first: a finding beside it can wait
+    return next((q for q in open_ if q.get("kind") == STOP), next(iter(open_), None))
 
 
 def resume_command(repo: Path, run_id: str, rec: RunRecord) -> str:

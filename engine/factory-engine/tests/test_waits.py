@@ -9,7 +9,14 @@ from typing import Any
 import pytest
 
 from factory_engine import waits, watch
-from factory_engine.questions import stop_question, surfacer
+from factory_engine.questions import (
+    comment_answers,
+    decision,
+    may_retry,
+    record_answer,
+    stop_question,
+    surfacer,
+)
 from factory_engine.record import RunRecord
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker, TrackerConfig
@@ -50,13 +57,11 @@ class Watch:
         real = waits.met
 
         def met(repo: Path, w: dict[str, Any], merged: Any) -> str:  # noqa: F811
-            if self.engine:
-                return f"engine {self.engine}"
-            w = {**w, "engine": ""}
             return real(repo, w, lambda url: self.ok, lambda argv: self.ok,
                         lambda p: 1 << 50 if self.ok else 0)  # fmt: skip
 
         m.setattr(waits, "met", met)
+        m.setattr(waits, "new_engine", lambda w: f"engine {self.engine}" if self.engine else "")
 
     def sweep(self) -> list[str]:
         cfg = TrackerConfig(type="github", owner="owner")
@@ -78,6 +83,7 @@ def test_a_stop_that_ends_by_itself_asks_nobody_and_starts_once(
     w.ok = True
     assert w.sweep() == ["1"] and w.sweep() == ["1"]  # once, also when the start came to nothing
     # the same stop again, after it had gone on: now it is the owner's
+    store.update(lambda r: r.__dict__.update(status="park", reason=reason, reopened=False))
     rec = surface(store, t)
     assert [q["status"] for q in rec.questions] == ["open"] and len(t.asks) == 1
     assert w.sweep() == ["1"]
@@ -115,12 +121,15 @@ def test_a_run_the_owner_parked_is_never_started(
 def test_one_new_engine_starts_one_run_in_a_pass(
     repo: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:  # fmt: skip
-    store, t = stopped(repo, reason=DISK)
-    surface(store, t)
+    store, t = stopped(repo, reason="the build stopped")
     two = GitRefStore(repo, "s")
-    two.init(RunRecord(run_id="s", flow="change", status="park", reason=DISK, current="build"))
+    two.init(RunRecord(run_id="s", flow="change", status="park", reason="the build stopped",
+                       current="build"))  # fmt: skip
     two.update(lambda r: r.issue.update(id="1"))
-    two.update(lambda r: setattr(r, "waits", waits.of(r)))
+    for one in (store, two):
+        one.update(lambda r: r.questions.append(stop_question(r, 1)))
+        one.update(lambda r: r.questions[0].update(posted=True, issue="2"))
+        one.update(lambda r: setattr(r, "waits", waits.of(r)))
     w = Watch(repo, t, monkeypatch)
     w.engine = "9.9.9"
     assert len(w.sweep()) == 1 and len(w.sweep()) == 2 and len(w.sweep()) == 2
@@ -190,3 +199,98 @@ def test_the_owner_answers_a_machine_question_and_it_is_never_decided_by_default
     q = stop_question(r, 1)
     assert waits.again(r) and take_default(r, q) is False
     assert [o["action"] for o in q["options"]] == ["retry", "park"]
+
+
+def park(reason: str, **kw: Any) -> RunRecord:
+    return RunRecord(run_id="r", flow="f", status="park", reason=reason,
+                     **{"current": "build", **kw})  # fmt: skip
+
+
+@pytest.mark.parametrize("reason", [DISK, MERGE])
+def test_a_start_that_was_lost_is_made_again(
+    repo: Path, reason: str, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:  # fmt: skip
+    store, t = stopped(repo, reason=reason)
+    surface(store, t)
+    w = Watch(repo, t, monkeypatch)
+    w.ok = True
+    with monkeypatch.context() as m:
+        m.setattr(watch, "_started", lambda *a: None)  # the watcher ends before it notes it
+        assert w.sweep() == ["1"]
+    assert w.sweep() == ["1", "1"] and w.sweep() == ["1", "1"]
+
+
+def test_a_new_engine_does_not_use_up_the_merge_a_run_waits_for(
+    repo: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:  # fmt: skip
+    store, t = stopped(repo, reason=MERGE)
+    surface(store, t)
+    w = Watch(repo, t, monkeypatch)
+    w.engine = "9.9.9"
+    assert w.sweep() == []
+    w.ok = True
+    assert w.sweep() == ["1"]
+    rec = store.load()
+    assert rec is not None and rec.status == "running" and rec.reopened
+
+
+def test_a_machine_problem_no_look_can_tell_the_end_of_is_asked(
+    repo: Path,  # noqa: F811
+) -> None:
+    store, t = stopped(repo, reason="environment: EADDRINUSE; fix: stop it, then `factory resume`")
+    assert [q["status"] for q in surface(store, t).questions] == ["open"]
+
+
+def test_a_merge_stop_that_came_back_is_asked_and_another_pull_request_is_another_stop() -> None:
+    r = park(MERGE, current="milestones")
+    assert [o["action"] for o in stop_question(r, 1)["options"]] == ["park"]
+    waits.reopen_merged(r)
+    assert r.status == "running" and r.reopened
+    r.status, r.reason = "park", MERGE.replace("pull/7", "pull/8")
+    assert not waits.again(r)
+    r.reason = MERGE
+    assert waits.again(r)
+    assert [o["action"] for o in stop_question(r, 1)["options"]] == ["retry", "park"]
+
+
+def test_another_measurement_is_another_decision() -> None:
+    why = "`build` -> parked: waits for a person: {}: hold the device"
+    one, two = (stop_question(park(why.format(t)), 1) for t in ("T1", "T2"))
+    assert one["digest"] == two["digest"] and decision(one) != decision(two)
+
+
+def test_a_new_engine_leaves_what_is_the_owners() -> None:
+    def may(r: RunRecord) -> bool:
+        return may_retry(r, stop_question(r, 1))
+
+    assert may(park("the build stopped"))
+    assert not may(park("parked by the owner (stop-1)"))
+    assert not may(park("spend cap: 9 step visits and retries reached maxDispatches 9"))
+    item = {"id": "item-1", "step": "build", "reason": "package.json is protected",
+            "kind": "owner-approval", "paths": ["package.json"], "milestone": "M1"}  # fmt: skip
+    assert not may(park("package.json is protected", items=[item]))
+
+
+def test_an_old_command_does_not_change_what_the_engine_decided(
+    repo: Path,  # noqa: F811
+) -> None:
+    store, t = stopped(repo, reason="the build stopped")
+    store.update(lambda r: r.questions.append(stop_question(r, 1)))
+    rec = store.load()
+    assert rec is not None
+    q = rec.questions[0]
+    yes, no = (next(o["key"] for o in q["options"] if o["action"] == a) for a in ("retry", "park"))
+    record_answer(store, "stop-1", yes, q["digest"], by="default")
+    for rev, want in (("deadbeef0000", yes), (q["digest"], no)):
+        t.comment("1", f"/answer stop-1={no} --rev {rev}")
+        comment_answers(store, t, "1", "owner")
+        rec = store.load()
+        assert rec is not None and rec.questions[0]["answer"] == want
+
+
+def test_a_question_about_a_finding_does_not_hold_a_run_that_waits_for_its_machine() -> None:
+    r = park(DISK)
+    r.questions.append({"kind": "item", "status": "open"})
+    assert not waits.holds(r)
+    r.reason = "the build stopped"
+    assert waits.holds(r)
