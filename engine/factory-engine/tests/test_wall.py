@@ -52,6 +52,23 @@ def test_planned_builder_call_carries_the_wall(tmp_path: Path) -> None:
     assert str((tmp_path / ".factory" / "runs" / "r" / "private-logs").resolve()) in deny
 
 
+def test_a_milestones_builder_reads_no_private_log_of_the_runs_beside_and_above_it(
+    tmp_path: Path,
+) -> None:
+    runs = tmp_path / ".factory" / "runs" / "r"
+    private = [runs / "private-logs", runs / "M2" / "private-logs", runs / "release" / "holdout"]
+    for d in private:
+        d.mkdir(parents=True)
+    ctx = RunContext(repo=tmp_path, run_id="r/M1", roles={"builder": Role()}, worktree=tmp_path)
+    call = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
+    planned = plan(ctx, call, None, "prompt")
+    assert planned.profile is not None
+    deny = planned.profile["sandbox"]["filesystem"]["denyRead"]
+    assert {str(d.resolve()) for d in private} <= set(deny)
+    rules = planned.profile["permissions"]["deny"]
+    assert any(r.startswith("Read(") and r.endswith("/runs/**/private-logs/**)") for r in rules)
+
+
 def test_wall_allows_only_registries_and_git_hosts(tmp_path: Path) -> None:
     hosts = _profile("builder", tmp_path)["sandbox"]["network"]["allowedDomains"]
     assert {

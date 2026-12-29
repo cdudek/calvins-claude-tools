@@ -219,8 +219,11 @@ def _say_once(ctx: RunContext, line: str) -> None:
 
 def wall_paths(ctx: RunContext) -> list[Path]:
     """What no builder or reviewer may read: the holdout store of this change, a verifier's
-    per-visit mount and its private logs."""
+    per-visit mount and its private logs, in this run and in every run beside or above it."""
     paths = [ctx.runs / "holdout", ctx.runs / "private-logs"]
+    top = ctx.repo / ".factory" / "runs" / ctx.run_id.split("/")[0]
+    others = [d for name in ("holdout", "private-logs") for d in sorted(top.glob(f"**/{name}"))]
+    paths += [d for d in others if d not in paths]
     return [*([ctx.holdouts] if ctx.holdouts else []), *paths]
 
 
