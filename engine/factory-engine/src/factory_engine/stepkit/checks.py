@@ -54,6 +54,7 @@ ENV_SIGNATURES: tuple[tuple[str, str], ...] = (
     ("gcloud auth login", _LOGIN),
     ("Reauthentication required", _LOGIN),
     ("not logged in", "log in to the CLI the check names"),
+    ("ended twice without a result", "see what ends it (a restart, too little memory)"),
 )
 _ENV_RX = tuple((re.compile(re.escape(sig), re.I), sig, fix) for sig, fix in ENV_SIGNATURES)
 TIMEOUT_LIKE = re.compile(r"timeout|timed out|exceeded", re.I)  # a failure worth a base re-run
