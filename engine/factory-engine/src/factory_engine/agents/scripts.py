@@ -13,7 +13,7 @@ import sys
 from typing import Any
 
 from factory_engine.agents.proc import run_child
-from factory_engine.context import RunContext
+from factory_engine.context import RunContext, token_hash
 from factory_engine.gate_run import WAITS
 from factory_engine.ports import PendingJob, Result, StepCall
 from factory_engine.scrub import scrubbed
@@ -82,6 +82,7 @@ class CommandPort:
             "step": call.step, "phase": call.phase, "visit": call.visit,
             "iteration": call.iteration, "role": call.role, "inputs": call.inputs,
             "output": call.output, "feedback": call.feedback, "run": self.ctx.run_id,
+            "driver": token_hash(self.ctx.token)[:12],
         }  # fmt: skip
         role = self.ctx.role(call.role)
         log = self.ctx.log_path(call)

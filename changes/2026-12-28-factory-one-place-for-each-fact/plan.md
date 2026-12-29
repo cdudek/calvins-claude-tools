@@ -169,3 +169,4 @@ Decided on 2026-12-28.
 - 2026-12-29: M3 built, for the release branch. Four of the five gaps that M1 left are closed.
 - 2026-12-29: M5, first of four parts, built for the release branch: a fix round, a merge repair, an architecture fix and the owner's retry are each one piece of work with a start and an end.
 - 2026-12-29: M5, second part, built: an agent's finished answer is used after a stop. The last of the five gaps is closed.
+- 2026-12-29: M5, third part, built: a push, a pull request and its merge are each one operation on record.

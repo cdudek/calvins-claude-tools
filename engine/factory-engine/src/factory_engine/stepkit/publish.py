@@ -23,7 +23,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_bootstrap, ci_paths, integrate, light, naming, release_type
+from factory_engine import ci_bootstrap, ci_paths, integrate, ledger, light, naming, release_type
 from factory_engine.basetip import change_doc, ship_branch
 from factory_engine.config import TIERS
 from factory_engine.plancheck import _delta_entries
@@ -460,6 +460,7 @@ def publish_gallery(
     if not files:
         shutil.rmtree(sheets, ignore_errors=True)
         return []
+    sha = ""
     branch, tmp = f"factory/evidence/{slug}", Path(tempfile.mkdtemp()) / "w"
     tmp_ref = f"refs/factory/evidence-tmp/{slug}"  # FETCH_HEAD is per worktree: use a named ref
 
@@ -486,8 +487,9 @@ def publish_gallery(
                 msg = f"chore(factory): evidence for {slug} at {code[:12]}"
                 rc, out = git(*ident, "commit", "-q", "-m", msg)
         if rc == 0:
-            rc, out = git("push", "origin", branch)
-        sha = git("rev-parse", "HEAD")[1].strip() if rc == 0 else ""
+            sha = git("rev-parse", "HEAD")[1].strip()
+            rc, out = kit.outward("push", branch, sha, do=lambda: git("push", "origin", branch))
+        sha = sha if rc == 0 else ""
     finally:
         git("worktree", "remove", "--force", str(tmp), cwd=kit.cwd)
         shutil.rmtree(tmp.parent, ignore_errors=True)
@@ -1016,6 +1018,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     },
                     log="integration ref differs from the verified candidate",
                 )
+        src = src_head  # the verified commit itself: the ref may move before the push
     ref = pr_base(kit, ins)
     if ref:  # a loosened gate opens the PR for the owner: no auto-merge, each one listed
         rc, diff = kit.shell.run(["git", "diff", "-U0", "--no-renames", f"{ref}...HEAD"], kit.cwd)
@@ -1053,7 +1056,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         )
 
     def push(head: str) -> tuple[int, str]:
-        return kit.shell.run(["git", "push", "origin", f"{head}:refs/heads/{branch}"], kit.cwd)
+        argv = ["git", "push", "origin", f"{head}:refs/heads/{branch}"]
+        return kit.outward("push", branch, head, do=lambda: kit.shell.run(argv, kit.cwd))
 
     rc, out = push(src)
     if rc != 0 and re.search(r"non-fast-forward|fetch first", out):
@@ -1078,6 +1082,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
     number = open_pr(kit, branch, base) or ""
+    if not number and (old := _opened(kit, branch, base, src_head)):
+        # this run opened one for this very commit: closed by a person since, it is not opened again
+        return release_merge(kit, old, branch, base, src_head, leg["slug"], only, ins)
     sample = sampled(leg["slug"], top_release(ins)) or bool(
         flagged_lines(kit.change.records())
         or ins.get("hiddenFlagged")
@@ -1093,7 +1100,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if major:  # semantic-release reads the footer of the squash commit, which is the PR body
         body += release_type.footer(delta, leg["slug"])
     if number:  # a reused PR shows this candidate's proof, never the one before a fix
-        rc, said = gh_run(kit, ["gh", "pr", "edit", number, "--body", body], kit.cwd)
+        edit = ["gh", "pr", "edit", number, "--body", body]
+        rc, said = kit.outward("edit PR", number, src_head, ledger.digest(body),
+                               do=lambda: gh_run(kit, edit, kit.cwd))  # fmt: skip
         if rc != 0:
             return result(output={"status": "refused", "why": "gh pr edit failed"}, log=said[-600:])
     if not number:
@@ -1127,38 +1136,21 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if tree_empty(kit, ref, src_head):  # the same tree as the base: an empty PR helps no one
             why = f"{branch} has no changes against {base}"
             return result(output={"status": "refused", "why": why}, log=why)
-        rc, made = gh_run(
-            kit,
-            [
-                "gh",
-                "pr",
-                "create",
-                "--base",
-                base,
-                "--head",
-                branch,
-                "--title",
-                naming.pr_title(
-                    leg["slug"],
-                    kind,
-                    major,
-                    ins,
-                    f", {only['id']}" if only and only.get("id") else "",
-                ),
-                "--body",
-                body,
-            ],
-            kit.cwd,
-        )
+        part = f", {only['id']}" if only and only.get("id") else ""
+        title = naming.pr_title(leg["slug"], kind, major, ins, part)
+        create = ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title,
+                  "--body", body]  # fmt: skip
+        rc, made = kit.outward("open PR", branch, base, src_head,
+                               do=lambda: gh_run(kit, create, kit.cwd))  # fmt: skip
         found = re.search(r"/pull/(\d+)", made)
         if not found or (rc != 0 and "already exists" not in made):  # a race: reuse that PR
             return result(
                 output={"status": "refused", "why": "gh pr create failed"}, log=made[-600:]
             )
         number = found.group(1)
-        if sample:  # best effort: a repo that cannot label still gets its PR
-            gh_run(kit, ["gh", "label", "create", SAMPLE_LABEL, "--force"], kit.cwd)
-            gh_run(kit, ["gh", "pr", "edit", number, "--add-label", SAMPLE_LABEL], kit.cwd)
+    if sample:  # best effort: a repo that cannot label still gets its PR; also one that is there
+        gh_run(kit, ["gh", "label", "create", SAMPLE_LABEL, "--force"], kit.cwd)
+        gh_run(kit, ["gh", "pr", "edit", number, "--add-label", SAMPLE_LABEL], kit.cwd)
     if number and not only:  # evidence-prune follows this PR, whatever branch it came from
         evi = proof.evidence_dir(kit.cwd, leg["slug"])
         evi.mkdir(parents=True, exist_ok=True)
@@ -1280,11 +1272,9 @@ def release_merge(
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))  # this base and this candidate's own
     if local:  # nothing on GitHub merges it: a milestone PR is merged here, a release PR never
         if ins.get("armed") and state in MERGEABLE:
-            rc, said = gh_run(
-                kit,
-                ["gh", "pr", "merge", number, "--squash", "--match-head-commit", candidate],
-                kit.cwd,
-            )
+            merge = ["gh", "pr", "merge", number, "--squash", "--match-head-commit", candidate]
+            rc, said = kit.outward("merge PR", number, candidate,
+                                   do=lambda: gh_run(kit, merge, kit.cwd))  # fmt: skip
             if rc == 0:  # now MERGED: the next read records it, and never merges a second time
                 again = {**ins, "armed": False}
                 return release_merge(kit, number, branch, base, candidate, slug, only, again)
@@ -1297,11 +1287,8 @@ def release_merge(
         # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
         # required checks are green, and only for the head verified here. An `ask` tier, or no
         # rules file, is never armed; a refused request leaves the PR to the owner.
-        rc, said = gh_run(
-            kit,
-            ["gh", "pr", "merge", number, "--squash", "--auto", "--match-head-commit", candidate],
-            kit.cwd,
-        )
+        arm = ["gh", "pr", "merge", number, "--squash", "--auto", "--match-head-commit", candidate]
+        rc, said = kit.outward("arm PR", number, candidate, do=lambda: gh_run(kit, arm, kit.cwd))
         if rc != 0:
             note = f"; auto-merge was refused, the owner merges it ({said.strip()[-200:]})"
     if state == "BLOCKED" and _running(info):  # a required check not yet reported keeps it BLOCKED
@@ -1388,12 +1375,14 @@ def run_local_ci(
         "",
         "```text", tail.replace("```", "'''"), "```",
     ])  # fmt: skip
-    gh_run(kit, ["gh", "pr", "comment", number, "--body", body], kit.cwd)  # best effort
-    if rc == 0:
+    if rc == 0:  # first of all: a stop at the comment must not cost the whole CI again
         kit.change.add(
             {"t": "local-ci", "pr": number, "headSha": candidate, "command": command,
              "result": "PASS"}
         )  # fmt: skip
+    say = ["gh", "pr", "comment", number, "--body", body]
+    kit.outward("comment PR", number, candidate, verdict, do=lambda: gh_run(kit, say, kit.cwd))
+    if rc == 0:
         return None
     return result(
         output={"status": "ci-red", "pr": number},
@@ -1549,8 +1538,16 @@ def disarm(kit: Kit, number: str) -> str:
         return f"cannot read PR {number}'s auto-merge state before pushing a vetoed candidate"
     if not info.get("autoMergeRequest"):
         return ""
-    rc, said = gh_run(kit, ["gh", "pr", "merge", number, "--disable-auto"], kit.cwd)
+    argv = ["gh", "pr", "merge", number, "--disable-auto"]
+    rc, said = kit.outward("disarm PR", number, do=lambda: gh_run(kit, argv, kit.cwd))
     return "" if rc == 0 else f"cannot disarm PR {number}'s auto-merge: {said.strip()[-200:]}"
+
+
+def _opened(kit: Kit, branch: str, base: str, head: str) -> str:
+    """The number of the PR this run opened for this commit, as the ledger has it, else ''."""
+    done = [r for r in kit.change.records() if r.get("t") == "out" and r.get("what") == "open PR"
+            and r.get("of") == [branch, base, head] and r.get("pr")]  # fmt: skip
+    return str(done[-1]["pr"]) if done else ""
 
 
 def open_pr(kit: Kit, branch: str, base: str) -> str | None:
