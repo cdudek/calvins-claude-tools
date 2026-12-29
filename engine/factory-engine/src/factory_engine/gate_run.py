@@ -48,7 +48,7 @@ from factory_engine.stepkit.receipts import outcome as task_outcome
 from factory_engine.tasks import NO_PROJECT, env_failure, milestone_scope, repin
 from factory_engine.tasks import revision as task_revision
 
-TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline
+TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline; `suites[].timeout` names another
 FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
 # the checkout lacks what the plan's setup installs: not a result of the code
 ENV_FAIL = re.compile(
@@ -58,6 +58,39 @@ ENV_FAIL = re.compile(
     r"|error while loading shared libraries",
     re.I,
 )
+
+
+def suite_timeout(suite: Any) -> int:
+    v = suite.get("timeout") if isinstance(suite, dict) else None
+    return v if type(v) is int and v > 0 else TEST_TIMEOUT
+
+
+def suites_in(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    tests = plan.get("tests")
+    found = tests.get("suites") if isinstance(tests, dict) else None
+    return [s for s in found if isinstance(s, dict)] if isinstance(found, list) else []
+
+
+def longer(plan: dict[str, Any]) -> tuple[int, int]:
+    """The seconds a step that runs or waits for the plan's suites needs on top of its own limits:
+    (in total: what they may take beyond the default, on the candidate and on the base; without a
+    line of output: what the longest one may)."""
+    more = [max(0, suite_timeout(s) - TEST_TIMEOUT) for s in suites_in(plan)]
+    return 2 * sum(more), max(more, default=0)
+
+
+def approved_plan(cwd: Path, change: dict[str, Any]) -> dict[str, Any]:
+    """The json block of the plan the owner approved. A run's own record holds only a part of it
+    (`engine_plan`), without the suites."""
+    if not (change.get("approved") and change.get("planPath")):
+        return {}
+    m = _BLOCK.search(_out(cwd, "show", f"{change['approved']}:{change['planPath']}"))
+    try:
+        plan = json.loads(m.group(1)) if m else {}
+    except ValueError:
+        return {}
+    return plan if isinstance(plan, dict) else {}
+
 
 # ---- processes ----
 
@@ -407,17 +440,13 @@ class Gate:
     docs_only: bool = False  # ci-paths.json selects no job for the candidate: the suites do not run
     step: str = ""  # the flow step that runs this gate (the stdin document's `step`): metrics
     release: bool = False  # the release candidate: the repo's whole e2e suite is one more suite
+    ships: bool = False  # the release's receipt (only it names the milestones): every suite counts
 
     @classmethod
     def from_doc(cls, doc: dict[str, Any], kit: Kit) -> Gate:
         change = dict((doc.get("inputs") or {}).get("change") or {})
         approved, plan_path = str(change.get("approved") or ""), str(change.get("planPath") or "")
-        text = _out(kit.cwd, "show", f"{approved}:{plan_path}")
-        m = _BLOCK.search(text)
-        try:
-            plan = json.loads(m.group(1)) if m else {}
-        except ValueError:
-            plan = {}
+        plan = approved_plan(kit.cwd, change)
         top = Path(_out(kit.cwd, "rev-parse", "--show-toplevel") or kit.cwd)
         common = _out(kit.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
         return cls(
@@ -427,6 +456,7 @@ class Gate:
                  .get("docsOnly")),
             str(doc.get("step") or ""),
             (doc.get("inputs") or {}).get("release") is True,
+            bool((doc.get("inputs") or {}).get("milestones")),
         )  # fmt: skip
 
     @property
@@ -614,15 +644,18 @@ def find_checkpoint(
 
 
 def checkpoint(
-    g: Gate, name: str, cmd: str, side: str, wt: Path, heavy: bool = True
-) -> dict[str, Any] | None:
+    g: Gate, name: str, cmd: str, side: str, wt: Path, heavy: bool = True,
+    timeout: int = TEST_TIMEOUT,
+) -> dict[str, Any] | None:  # fmt: skip
     """The ledger checkpoint of `cmd` on this side at this code SHA: read it, else start the
     detached run (once; a lost one again) and return None while it runs."""
     code = g.code(wt)
     if code is None:
         return None
     recs = g.records()
-    inputs = ledger.digest(name, cmd, g.plan.get("setup", ""))
+    # another limit is another run: a TIMEOUT under the old one says nothing under the new one
+    limit = [timeout] if timeout != TEST_TIMEOUT else []
+    inputs = ledger.digest(name, cmd, g.plan.get("setup", ""), *limit)
     nonce = flaky_count(recs, g.mid, name)
     if rec := find_checkpoint(recs, (name, side, code, inputs, nonce)):
         return rec
@@ -639,6 +672,7 @@ def checkpoint(
             sha=_out(wt, "rev-parse", "HEAD"),
             timing={"dir": str(g.state_dir), "change": g.slug, "M": g.mid,
                     "digest": jobdir.name, "name": name, "step": g.step},
+            timeout=timeout,
         )  # fmt: skip
         return None
     if state_ != "done":
@@ -692,12 +726,14 @@ def judge(cand: dict[str, Any], base: dict[str, Any]) -> tuple[str, str]:
     return "pre", ""
 
 
-def check_one(g: Gate, name: str, cmd: str, target: str) -> tuple[str, str, list[str]]:
+def check_one(
+    g: Gate, name: str, cmd: str, target: str, timeout: int = TEST_TIMEOUT
+) -> tuple[str, str, list[str]]:
     """Run (or read) one command on both sides as needed: (verdict, note, tail lines), the verdict
     one of ok|pre|fail|pending|inconclusive|env. For env the note names the side."""
     if g.code(g.top) is None:  # no job could ever start: polling it would never end
         return "fail", f"the candidate checkout {g.top} has no readable HEAD", []
-    cand = checkpoint(g, name, cmd, "candidate", g.top)
+    cand = checkpoint(g, name, cmd, "candidate", g.top, timeout=timeout)
     if cand is None:
         return "pending", "", []
     if cand.get("env"):
@@ -709,7 +745,7 @@ def check_one(g: Gate, name: str, cmd: str, target: str) -> tuple[str, str, list
         return "fail", why, cand["tail"].splitlines()
     if g.code(bw) is None:
         return "fail", f"the baseline worktree {bw} has no readable HEAD", cand["tail"].splitlines()
-    base = checkpoint(g, name, cmd, "base", bw)
+    base = checkpoint(g, name, cmd, "base", bw, timeout=timeout)
     if base is None:
         return "pending", "", []
     if base.get("env"):
@@ -782,9 +818,13 @@ def retry_setup(g: Gate, name: str, side: str, code: str | None, target: str) ->
 
 
 def suites_of(g: Gate) -> list[dict[str, Any]]:
-    """The plan's suites; at the release also the repo's whole e2e suite, unless a suite already
-    runs it. A failure there is a failing suite like any other (a fix round, not a note)."""
-    suites = list((g.plan.get("tests") or {}).get("suites", []))
+    """The plan's suites that run here: one with `milestones` at the end of those only, every one
+    at the release. There the repo's whole e2e suite runs too, unless a suite already runs it; a
+    failure there is a failing suite like any other (a fix round, not a note)."""
+    suites = [
+        s for s in suites_in(g.plan)
+        if g.release or g.ships or "milestones" not in s or g.mid in s["milestones"]
+    ]  # fmt: skip
     cmd = repo_commands.e2e_command(g.top) if g.release else None
     if cmd and not any(repo_commands.runs_e2e(f"{s['name']} {s['cmd']}") for s in suites):
         suites.append({"name": "e2e", "cmd": cmd})
@@ -827,7 +867,7 @@ def evaluate(g: Gate) -> GateResult:
     code = g.code(g.top)
     for suite in [] if g.docs_only else suites_of(g):
         name, cmd = str(suite["name"]), str(suite["cmd"])
-        verdict, note, tail = check_one(g, name, cmd, target)
+        verdict, note, tail = check_one(g, name, cmd, target, suite_timeout(suite))
         if verdict == "env" and retry_setup(g, name, note, code, target):
             verdict = "pending"  # the plan's setup ran again: both sides run fresh
         if verdict == "pending":

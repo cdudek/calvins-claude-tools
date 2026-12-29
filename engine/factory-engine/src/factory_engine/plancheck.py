@@ -21,6 +21,7 @@ from typing import Any
 
 from factory_engine import holdouts, release_type, risk, spec_patch
 from factory_engine.config import (
+    MAX_SUITE_TIMEOUT,
     PARALLEL,
     Role,
     known_red_errors,
@@ -833,6 +834,24 @@ def _id_errs(plan: dict[str, Any]) -> list[str]:
 # ---- plan-level keys ----
 
 
+def suite_errs(plan: dict[str, Any]) -> list[str]:
+    """The time limit of a suite and the milestones it runs at. A light plan is asked this too."""
+    tests, errs = plan.get("tests"), []
+    suites = tests.get("suites") if isinstance(tests, dict) else None
+    ids = [m.get("id") for m in plan.get("milestones") or [] if isinstance(m, dict)]
+    for i, e in enumerate(suites if isinstance(suites, list) else []):
+        w = f"tests.suites[{i}]"
+        if not isinstance(e, dict):
+            continue
+        if "timeout" in e and not _whole(e["timeout"], 60, MAX_SUITE_TIMEOUT):
+            errs.append(f"{w} timeout must be whole seconds from 60 to {MAX_SUITE_TIMEOUT}")
+        if "milestones" in e and not _strs(e["milestones"]):
+            errs.append(f"{w} milestones must be a list of milestone ids")
+        elif unknown := [x for x in e.get("milestones", []) if x not in ids]:
+            errs.append(f"{w} milestones: not in this plan: {', '.join(unknown)}")
+    return errs
+
+
 def _tests_errs(tests: Any) -> list[str]:
     """`tests`: no command may switch parallelism off (the project isolates its own suites)."""
     if not isinstance(tests, dict):
@@ -1025,7 +1044,7 @@ def _keys_errs(plan: dict[str, Any]) -> list[str]:
             errs.append("integration must be a branch name different from base")
     errs += release_type.errors(plan)
     if "tests" in plan:
-        errs += _tests_errs(plan["tests"])
+        errs += _tests_errs(plan["tests"]) + suite_errs(plan)
     if "allowTestEdits" in plan:
         errs.append("move allowTestEdits into the task that edits them")
     errs += [

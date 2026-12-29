@@ -401,6 +401,20 @@ def test_tests_key_refuses_serial_runs(tmp_path: Path) -> None:
     assert says(run(tmp_path, mutated(lambda p: p.update(tests={"x": 1}))), "unknown key x")
 
 
+def test_a_suite_names_its_time_and_the_milestones_it_runs_at(tmp_path: Path) -> None:
+    def errors(**more: Any) -> list[str]:
+        one = {"name": "unit", "cmd": "pnpm test", **more}
+        return run(tmp_path, mutated(lambda p: p.update(tests={"suites": [one]}))).errors
+
+    assert errors(timeout=60) == errors(timeout=3600) == errors(milestones=["M1"]) == []
+    assert errors(milestones=[]) == []  # at the release only
+    for bad in (59, 3601, 0, -1, 900.0, "900", True, None):
+        assert any("timeout must be whole seconds" in e for e in errors(timeout=bad)), bad
+    for bad in ("M1", [1], None):
+        assert any("milestones must be a list" in e for e in errors(milestones=bad)), bad
+    assert any("not in this plan: M99" in e for e in errors(milestones=["M1", "M99"]))
+
+
 def test_checks_ratchet_and_their_suites(tmp_path: Path) -> None:
     suites = [{"name": "check-complexity", "cmd": "c"}, {"name": "check-deps", "cmd": "d"}]
     base = {"tests": {"suites": suites}}

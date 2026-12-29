@@ -27,7 +27,7 @@ from factory_engine import ci_bootstrap, light, models, naming, ready, repos, wo
 from factory_engine.config import load_auto_merge, load_cadence, run_limits, stations_off
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
-from factory_engine.plancheck import check_plan, deps_of, setup_command
+from factory_engine.plancheck import check_plan, deps_of, setup_command, suite_errs
 from factory_engine.profiles import architecture_file
 from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
@@ -431,6 +431,10 @@ def checked(
     block = read_block(_git(repo, "show", f"{sha}:{plan_rel}").stdout)  # never a later revision
     if not block.get("light"):  # a light stub has no requirements yet: change.md brings them
         _check_plan(repo, plan_rel, sha, out, order=existing is None, collect=plan_fails)
+    elif errs := [f"PLAN FAIL {e}" for e in suite_errs(block)]:
+        if plan_fails is None:
+            raise GoError("plan check failed:\n" + "\n".join(errs))
+        plan_fails += errs
     flow_paths = _validate_flows(repo, defs)
     off = stations_off(repo) if existing is None else frozenset(existing.off)
     _check_off(flow_paths, defs, off)

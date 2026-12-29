@@ -22,8 +22,14 @@ from factory_engine.stepkit import receipts
 from factory_engine.stepkit.adr import adr_problems
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 
-JOB_WINDOW = 960.0  # one detached suite has a 900 s limit
+JOB_WINDOW = 960.0  # one detached suite has a 900 s limit, or the plan's own
 PENDING = 3  # the gate's code while a detached run is live
+
+
+def window(g: gate_run.Gate) -> float:
+    """How long a look at the detached job counts as a live wait."""
+    limits = [gate_run.suite_timeout(s) for s in gate_run.suites_in(g.plan)]
+    return max([JOB_WINDOW, *(t + 60.0 for t in limits)])
 
 
 def suites_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -38,7 +44,7 @@ def suites_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "environment": r.environment,
         "sha": sha,
     }
-    job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + JOB_WINDOW}
+    job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + window(g)}
     log = "\n".join(r.lines[-40:])
     live = r.pending and not set(r.failed) - {"tests"}  # no job outlives a non-suite failure
     return result(output=out, log=log, pending=job if live else None, items=r.items or None)
@@ -101,7 +107,7 @@ def receipt_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         gate_run.record_gate(g)
     # a suite still running is a poll of its job, not a repeat visit the loop guard counts
     m, sha = milestone_of(doc), g.code(g.top)
-    job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + JOB_WINDOW}
+    job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + window(g)}
     return result(
         output={"code": r.code, "problems": []}, log="\n".join(r.lines[-30:]),
         pending=job if r.code == PENDING else None,

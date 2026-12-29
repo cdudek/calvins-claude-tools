@@ -71,6 +71,11 @@ def test_suites_pending_records_a_job_with_a_deadline(monkeypatch: pytest.Monkey
     out = gate.suites_run(doc(), kit(FakeChange()))
     assert out["pending"]["deadline"] == 1000.0 + gate.JOB_WINDOW
     assert out["pending"]["id"].startswith("gate-M1-")
+    long = _FakeGate()
+    long.plan = {"tests": {"suites": [{"name": "e2e", "cmd": "x", "timeout": 2700}]}}
+    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: long)
+    waits = gate.suites_run(doc(), kit(FakeChange()))["pending"]["deadline"]
+    assert waits == 1000.0 + 2760  # the plan's own limit, not the default one
     assert gate.suites_eval(doc(out["output"]), kit(FakeChange())) == {"outcome": "pending"}
 
 
@@ -87,6 +92,7 @@ def test_receipt_pending_is_a_poll_of_a_job_not_a_repeat_visit(
 
 class _FakeGate:
     top = Path(".")
+    plan: dict[str, Any] = {}
 
     def code(self, wt: Path) -> str:
         return "c0de"
