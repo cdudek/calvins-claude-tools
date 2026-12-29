@@ -1067,11 +1067,12 @@ def comment_answers(
                         record_answer(store, qid, key, rev)
                         done.append(f"{qid}={key}")
                     except AlreadyAnswered as e:
-                        if _may_change(store, e.qid, key):
-                            if override(store, tracker, issue, e.qid, key):
-                                done.append(f"{qid}={key}")
-                        else:
+                        if not (q := _by_itself(store, e.qid, key)):
                             late_reply(store, tracker, issue, e.qid, key, c.at)
+                        elif key == q["answer"]:
+                            _mark(store, e.qid, confirmed=True)
+                        elif override(store, tracker, issue, e.qid, key):
+                            done.append(f"{qid}={key}")
                     except AnswerError as e:
                         refused.append(str(e))
                 continue
@@ -1081,12 +1082,13 @@ def comment_answers(
     return done, refused
 
 
-def _may_change(store: Store, qid: str, key: str) -> bool:
-    """The engine took this decision, the owner has not spoken yet, and `key` is another way."""
+def _by_itself(store: Store, qid: str, key: str) -> dict[str, Any]:
+    """The question when the engine decided it, the owner has not spoken yet and `key` is one of
+    its options, else {}."""
     rec = store.load()
     q = _find(rec, qid) if rec else {}
-    return (q.get("by") == DEFAULT and not q.get("engine") and not q.get("confirmed")
-            and key != q["answer"] and key in {o["key"] for o in q["options"]})  # fmt: skip
+    mine = q.get("by") == DEFAULT and not q.get("engine") and not q.get("confirmed")
+    return q if mine and key in {o["key"] for o in q["options"]} else {}
 
 
 def _plain_reply(
