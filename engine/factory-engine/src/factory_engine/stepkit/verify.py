@@ -8,7 +8,7 @@ appends the `verify` records itself, so `integrate` and the receipts read the sa
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -110,41 +110,6 @@ def checks_prove(
         and (not c.get("when") or changed is None or checks._touches(changed, str(c["when"])))
         for r in checks.credited(c, own, slug)
     )
-
-
-def unshown(
-    kit: Kit, rep: Any, cand: str, waived: Collection[str] = (), withheld: Collection[str] = ()
-) -> tuple[list[str], list[str]]:
-    """(requirements, hidden checks) the last final report `rep` calls PASS and nobody saw pass on
-    `cand`: a report no `evaluate` of this rule went through (an older engine's), or a pass from
-    code that `cand` has changed in a way that can reach it. Without the ones the owner ships
-    without. Nothing for a report this engine refused: that check ran and stayed unverified, and
-    the release says so.
-    shortcut: the answer from before `standing`, kept beside it for one version: `publish.unseen`
-    compares the two; it goes with the next version."""
-    if not isinstance(rep, dict) or rep.get("evaluated") is False:
-        return [], []
-    was, evaluated = str(rep.get("testedRevision") or ""), rep.get("evaluated") is True
-    code = kit.change.code_sha(cand, kit.cwd)
-    since = cache(lambda at: _diff(kit, "--name-only", at, cand))
-
-    def shown(row: dict[str, Any]) -> bool:
-        if row.get("result") != "PASS" or (evaluated and row.get("command") == CHECK_RUN):
-            return True
-        at = seen_at(row, was, evaluated)
-        if at in ("", "unknown"):
-            return False
-        same = code is not None and kit.change.code_sha(at, kit.cwd) == code
-        return same or unreached(since(at), row)
-
-    def left(rows: Any) -> list[str]:
-        return [str(r.get("id")) for r in rows if isinstance(r, dict) and not shown(r)]
-
-    rows = report.normalized(rep.get("requirements"))
-    if was and not evaluated and not rows:  # an older engine took the passes to the ledger only
-        return ["any requirement"], []
-    hidden = [i for i in left(worst(rep.get("scenarios") or [])) if report._sid(i) not in withheld]
-    return [i for i in left(rows) if i not in waived], hidden
 
 
 def unrefuted(kit: Kit, previous: Any, cand: str) -> Any:
@@ -651,10 +616,8 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         since = cache(  # one diff per revision something was seen at
             lambda at: [] if report._same_rev(at, cand) else _diff(kit, "--name-only", at, cand)
         )
-        carry = carry_over(
-            unrefuted(kit, inputs(doc).get("previous"), exp["candidate"]), exp, proves,
-            lambda at, row: unreached(since(at), row),
-        )
+        before = unrefuted(kit, inputs(doc).get("previous"), cand)
+        carry = carry_over(before, exp, proves, lambda at, row: unreached(since(at), row))
         if light(inputs(doc)):
             code = kit.change.code_sha(exp["candidate"], kit.cwd)
             evidence = builder_evidence(doc, kit)
@@ -666,7 +629,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 carry,
                 exp,
                 evidence,
-                inputs(doc).get("previous"),
+                before,
                 lambda row: (
                     code is not None
                     and (

@@ -37,7 +37,8 @@ from factory_engine.plancheck import read_plan_block
 from factory_engine.settings import settings_file
 from factory_engine.stepkit.app import is_rewrite, recorded_dirt, restore_recorded_dirt
 from factory_engine.stepkit.checks import credited, known_red, spec_ids
-from factory_engine.stepkit.receipts import KEPT, SETTLED, holds, merged, outcome, waived
+from factory_engine.stepkit.receipts import KEPT, SETTLED, merged, outcome, waived
+from factory_engine.stepkit.standing import already_holds
 
 SETTLES = "Settles"  # the trailer of a task merge: the tasks it settled
 SESSION = "all"  # the light path's one builder session builds every task of the milestone here
@@ -1883,7 +1884,8 @@ class Tasks:
                  and str(e.get("command") or "").strip()
                  and str(e.get("observed") or "").strip()}  # fmt: skip
         reqs, recs = (self.task_plan(task) or {}).get("covers") or [], self.records()
-        if lacks := [r for r in reqs if r not in shown and not holds(recs, self.ms, r)]:
+        if lacks := [r for r in reqs
+                     if r not in shown and not already_holds(recs, self.ms, r).proven]:  # fmt: skip
             why = f"{task} is reported unchanged without PASS evidence for {', '.join(lacks)}"
             return self.refuse(SESSION, why)
         return None

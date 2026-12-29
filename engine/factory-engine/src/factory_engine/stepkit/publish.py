@@ -15,7 +15,6 @@ import hashlib
 import json
 import re
 import shutil
-import sys
 import tempfile
 import time
 from collections.abc import Callable, Collection
@@ -825,10 +824,7 @@ def unseen(
     withheld: Collection[str],
 ) -> tuple[list[str], list[str]]:  # fmt: skip
     """(requirements, hidden checks) whose pass is on record for this candidate and that nobody saw
-    pass on it. For one version both rules answer, `standing` and the one before it, and what
-    either of them misses is looked at once more; a difference goes to the step's log (ids and
-    states only: a row's words can quote a hidden scenario)."""
-    reqs, hidden = verify.unshown(kit, rep, "HEAD", waived, withheld)
+    pass on it: they are looked at once more."""
     c = standing.Candidate(
         kit.change.records(), code, kit.change.holdout_digest(), rep,
         cache(lambda rev: kit.change.code_sha(rev, kit.cwd)),
@@ -837,22 +833,21 @@ def unseen(
     accepted = {str(u.get("id")) for u in ins.get("unproven") or []}  # the PR names these
     asked = [r for r in ins.get("requirements") or [] if r not in accepted]
     now = {r: standing.requirement(c, r) for r in asked}
-    more = [r for r, s in now.items() if s.recorded and not s.proven]
+    # a pass of the report nobody saw here, also where the ledger's row is about something else
+    blind = {r["id"] for r in report.normalized((c.report() or {}).get("requirements"))
+             if r.get("result") == "PASS" and r.get("id") not in waived
+             and not standing.shown(c, r).proven}  # fmt: skip
+    reqs = [r for r, s in now.items() if r in blind or (s.recorded and not s.proven)]
     rows = verify.worst(rep.get("scenarios") or []) if c.report() else []
-    looked = {str(s.get("id")): standing.shown(c, s) for s in rows
+    hidden = [str(s.get("id")) for s in rows
               if isinstance(s, dict) and s.get("result") == "PASS"
-              and report._sid(s.get("id")) not in withheld}  # fmt: skip
-    blind = [i for i, s in looked.items() if not s.proven]
+              and report._sid(s.get("id")) not in withheld
+              and not standing.shown(c, s).proven]  # fmt: skip
     if (last := c.report()) and last.get("testedRevision") and last.get("evaluated") is not True:
         told = {report._sid(s.get("id")) for s in rows if isinstance(s, dict)}
-        blind += [i for i in kit.change.holdout_ids()  # an older engine's report left these out
-                  if report._sid(i) not in told | set(withheld)]  # fmt: skip
-    for r in sorted(set(more) ^ {x for x in reqs if x in now}):
-        s, was = now[r], "not seen" if r in reqs else "proven"
-        print(f"standing differs: {r}: {was} before, now {s.state} ({s.why})", file=sys.stderr)
-    if odd := set(blind) ^ set(hidden):
-        print(f"standing differs: {len(odd)} hidden check(s)", file=sys.stderr)
-    return list(dict.fromkeys([*reqs, *more])), list(dict.fromkeys([*hidden, *blind]))
+        hidden += [i for i in kit.change.holdout_ids()  # an older engine's report left these out
+                   if report._sid(i) not in told | set(withheld)]  # fmt: skip
+    return reqs, list(dict.fromkeys(hidden))
 
 
 def ask_check(

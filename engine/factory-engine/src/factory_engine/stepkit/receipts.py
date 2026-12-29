@@ -11,7 +11,6 @@ each requirement's input hash (the 1.x `integrate` still checks that one).
 from __future__ import annotations
 
 import re
-import sys
 from collections.abc import Collection
 from typing import Any
 
@@ -66,13 +65,7 @@ def outcome(recs: Records, ms: str, task: str) -> str | None:
 def merged(recs: Records, ms: str) -> bool:
     """The milestone's merge into the integration tip stands: a recovery that reopened one of its
     tasks (`reopen`) withdraws the merge until the milestone integrates again."""
-    ok = False
-    for r in recs:
-        if r.get("M") == ms and r.get("t") == "reopen":
-            ok = False
-        elif r.get("M") == ms and r.get("t") == "merged":
-            ok = True
-    return ok
+    return standing.milestone(recs, ms).state == standing.MERGED
 
 
 def reopened(recs: Records, milestones: list[dict[str, Any]]) -> list[str]:
@@ -280,7 +273,8 @@ def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:
 
 def has_pass(recs: Records, ms: str, req: str) -> bool:
     """Is there PASS evidence for `req` in milestone `ms`: its latest builder evidence row says
-    PASS, or a verifier PASS exists. INCONCLUSIVE and FAIL never count."""
+    PASS, or a verifier PASS exists, also one a later look refuted (whether it holds now is
+    `standing`'s to say). INCONCLUSIVE and FAIL never count."""
     if any(r.get("t") == "verify" and r.get("req") == req and r.get("result") == "PASS"
            and r.get("M") == ms for r in recs):  # fmt: skip
         return True
@@ -288,17 +282,6 @@ def has_pass(recs: Records, ms: str, req: str) -> bool:
         r for r in recs if r.get("t") == "evidence" and r.get("M") == ms and r.get("req") == req
     ]
     return bool(rows) and rows[-1].get("result") == "PASS"
-
-
-def holds(recs: Records, ms: str, req: str) -> bool:
-    """Does `req` hold without a change? The answer from before `standing` and its own must both
-    say so, for one version; a difference goes to the step's log."""
-    was, now = has_pass(recs, ms, req), standing.already_holds(recs, ms, req)
-    if was != now.proven:
-        before = "proven" if was else "not proven"
-        print(f"standing differs: {ms} {req}: {before} before, now {now.state} ({now.why})",
-              file=sys.stderr)  # fmt: skip
-    return was and now.proven
 
 
 def nothing_built(recs: Records, m: dict[str, Any]) -> list[str]:
@@ -312,7 +295,7 @@ def nothing_built(recs: Records, m: dict[str, Any]) -> list[str]:
             outcome(recs, ms, t["id"]) for t in m.get("tasks", []) if req in t.get("covers", [])
         ]
         kept = [o for o in kept if o in KEPT]
-        if kept and set(kept) == {"nochange"} and not holds(recs, ms, req):
+        if kept and set(kept) == {"nochange"} and not standing.already_holds(recs, ms, req).proven:
             out.append(req)
     return out
 
@@ -365,16 +348,9 @@ def verify_runs(ins: dict[str, Any]) -> bool:
     return ins.get("cadence") != "lean" or bool((ins.get("run") or {}).get("verify", True))
 
 
-def verified(recs: Records, req: str, code: str, holdout: str | None) -> bool:
-    r = latest(recs, "verify", req=req, codeSha=code)
-    return bool(r) and r is not None and r.get("result") == "PASS" and r.get("digest") == holdout
-
-
 def proven(recs: Records, req: str, code: str, holdout: str | None) -> bool:
-    """The gate's question: does the ledger hold a verifier's pass for this very code? Both the
-    answer from before `standing` and its own must say so, for one version."""
-    now = standing.requirement(standing.Candidate(recs, code, holdout), req)
-    return verified(recs, req, code, holdout) and now.recorded
+    """The gate's question: does the ledger hold a verifier's pass for this very code?"""
+    return standing.requirement(standing.Candidate(recs, code, holdout), req).recorded
 
 
 def milestone_missing(
@@ -415,9 +391,7 @@ def release_missing(
     for m in milestones:
         outs = [outcome(recs, m["id"], t["id"]) for t in m.get("tasks", [])]
         built = bool(outs) and all(o in SETTLED for o in outs) and any(o in KEPT for o in outs)
-        stands = merged(recs, m["id"])
-        stands = stands and standing.milestone(recs, m["id"]).state == standing.MERGED
-        if not built or (integration and not stands):
+        if not built or (integration and not merged(recs, m["id"])):
             missing.append(
                 f"integrity: {m['id']} is not built" + (" and merged" if integration else "")
             )
