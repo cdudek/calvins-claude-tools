@@ -149,14 +149,15 @@ def requirement(c: Candidate, req: str) -> Standing:
 def already_holds(recs: Records, ms: str, req: str) -> Standing:
     """Of a requirement nothing was built for: does the newest word on it, a verifier's or this
     milestone's builder's live proof, say that it passes? A later FAIL takes a pass back, and a
-    later pass clears that again, also the release's, which is filed under its last milestone. What
-    another milestone saw before this one looked at all says nothing here."""
+    later pass clears that again, also the release's, which is filed under its last milestone. But
+    another milestone's look counts only once this one saw it pass: that one has other code."""
     last: dict[str, Any] | None = None
+    own = False
     for r in recs:
         mine = r.get("M") == ms and r.get("t") in ("verify", "evidence")
-        later = r.get("t") == "verify" and last is not None
-        if not (mine or later) or r.get("req") != req:
+        if not (mine or (own and r.get("t") == "verify")) or r.get("req") != req:
             continue
+        own = own or (mine and r.get("result") == "PASS")
         # a builder's visit that could not drive it says nothing against a verifier's pass
         weak = r["t"] == "evidence" and r.get("result") not in ("PASS", "FAIL")
         if not (weak and last and last["t"] == "verify"):

@@ -833,7 +833,11 @@ def unseen(
     accepted = {str(u.get("id")) for u in ins.get("unproven") or []}  # the PR names these
     asked = [r for r in ins.get("requirements") or [] if r not in accepted]
     now = {r: standing.requirement(c, r) for r in asked}
-    reqs = [r for r, s in now.items() if s.recorded and not s.proven]
+    # a pass of the report nobody saw here, also where the ledger's row is about something else
+    blind = {r["id"] for r in report.normalized((c.report() or {}).get("requirements"))
+             if r.get("result") == "PASS" and r.get("id") not in waived
+             and not standing.shown(c, r).proven}  # fmt: skip
+    reqs = [r for r, s in now.items() if r in blind or (s.recorded and not s.proven)]
     rows = verify.worst(rep.get("scenarios") or []) if c.report() else []
     hidden = [str(s.get("id")) for s in rows
               if isinstance(s, dict) and s.get("result") == "PASS"

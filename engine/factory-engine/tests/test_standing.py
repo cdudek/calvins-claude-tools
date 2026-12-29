@@ -131,7 +131,8 @@ def test_a_later_fail_takes_back_that_it_holds_without_a_change() -> None:
     # the release's final check files its pass under the last milestone: it clears this one too
     late = row(M="M2", codeSha="0ther")
     assert receipts.nothing_built([*built, *seen, row("FAIL"), late], M1) == []
-    # what an earlier milestone saw is no look of this one
+    # what another milestone saw is no look of this one, before it or after it
+    assert receipts.nothing_built([*built, row(req="req-2"), row("FAIL"), late], M1) == ["req-1"]
     before = [row(M="M0"), {"t": "evidence", "M": "M1", "req": "req-1", "result": "INCONCLUSIVE"}]
     assert not standing.already_holds(before, "M1", "req-1").proven
     told = {"t": "evidence", "M": "M1", "req": "req-1", "result": "FAIL", "sha": SHA}
@@ -148,6 +149,14 @@ def test_a_refuted_pass_the_pull_request_names_as_unproven_does_not_stop_the_rel
     ask = (recs, [M1], ["req-1", "req-2"], "c0de", "d1", False)
     assert any(m.startswith("proof: M1") for m in receipts.release_missing(*ask))
     assert receipts.release_missing(*ask, unproven=["req-1"]) == []
+
+
+def test_a_pass_of_an_older_report_is_looked_at_though_the_ledgers_row_has_other_hidden_checks() -> None:
+    """The receipts can excuse such a requirement: one milestone dropped it, another ships it."""
+    leg = FakeChange(recs=[row(digest="d0")], holdout="d1")
+    ins, old = {"requirements": ["req-1"]}, rep(PASS, evaluated=None)
+    assert publish.unseen(kit(leg), ins, old, "c0de", (), ()) == (["req-1"], [])
+    assert publish.unseen(kit(leg), ins, old, "c0de", {"req-1"}, ()) == ([], [])
 
 
 def test_an_older_engines_report_that_leaves_a_hidden_check_out_is_checked_once() -> None:

@@ -272,9 +272,9 @@ def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:
 
 
 def has_pass(recs: Records, ms: str, req: str) -> bool:
-    """Was `req` ever proven in milestone `ms`: its latest builder evidence row says PASS, or a
-    verifier PASS exists, also one a later look refuted (whether it holds now is `standing`'s to
-    say). INCONCLUSIVE and FAIL never count."""
+    """Is there PASS evidence for `req` in milestone `ms`: its latest builder evidence row says
+    PASS, or a verifier PASS exists, also one a later look refuted (whether it holds now is
+    `standing`'s to say). INCONCLUSIVE and FAIL never count."""
     if any(r.get("t") == "verify" and r.get("req") == req and r.get("result") == "PASS"
            and r.get("M") == ms for r in recs):  # fmt: skip
         return True
