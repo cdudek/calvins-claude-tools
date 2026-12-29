@@ -1818,68 +1818,6 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
             o.update(status=SUPERSEDED, covers=qid)
 
 
-def rescope_fix_rounds(store: Store) -> int:
-    """Repair for a run an engine before 2.12.3 left: a round the owner granted on one item or one
-    group covered every open finding of the release, the ones already accepted or shipped too.
-    The grant is scoped again to what its own question covers (a record that replaces the items
-    of the old one, `narrows`), and the other items give up the round they were stamped with.
-    Returns how many grants it narrowed; a second call finds none."""
-    repo = getattr(store, "repo", None)
-    rec = store.load()
-    slug = str(((rec.plan if rec else {}).get("change") or {}).get("slug") or "")
-    if repo is None or rec is None or not slug:
-        return 0
-    done: list[dict[str, Any]] = []
-
-    def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-        done.clear()
-        out: list[dict[str, Any]] = []
-        # only the newest grants can still act: an older one was spent by its round
-        newest = max(
-            (int(x.get("rounds") or 0) for x in recs if x.get("kind") == FIX_ROUND), default=0
-        )
-        for q in rec.questions:
-            if q["kind"] != ITEM or q["status"] != ANSWERED or not q.get("applied"):
-                continue
-            act = next((o["action"] for o in q["options"] if o["key"] == q.get("answer")), "")
-            if act != FIX_ROUND:
-                continue
-            why = f"owner answered {q['id']}"
-            grant = next(
-                (
-                    x
-                    for x in recs
-                    if x.get("t") == "grant"
-                    and x.get("kind") == FIX_ROUND
-                    and x.get("why") == why
-                    and not x.get("itemsOnly")
-                ),
-                None,
-            )
-            if grant is None or grant.get("scoped") or int(grant.get("rounds") or 0) < newest:
-                continue
-            if any(x.get("narrows") == why for x in recs):
-                continue
-            held, covered, _, _ = round_items(rec, q, recs)
-            keep = {k: v for k, v in grant.items() if k not in ("n", "ts")}
-            out.append({**keep, "items": covered, "itemsOnly": True, "narrows": why})
-            if len(covered) < len(grant.get("items") or []):
-                done.append({"park": grant.get("park"), "keep": [i["id"] for i in held]})
-        return out or None
-
-    ledger.append(repo, slug, build)
-
-    def mutate(r: RunRecord) -> None:
-        for d in done:
-            for i in r.items:
-                if i.get("fixRound") == d["park"] and i["id"] not in d["keep"]:
-                    i.pop("fixRound")
-
-    if done:
-        store.update(mutate)
-    return len(done)
-
-
 # the release's steps after triage: only triage starts a granted round, and they do not reach it
 PAST_TRIAGE = ("score", "delta", "ship", "sync", "fix-sync", "regate", "release-pr", "fix-ci")
 

@@ -48,7 +48,6 @@ from factory_engine.questions import (
     record_answer,
     refresh_fix_offer,
     reopen_unjudged,
-    rescope_fix_rounds,
     start_fix_round,
     surfacer,
     unposted,
@@ -532,8 +531,6 @@ def _take_answers(
         )
         if tracker is not None and issue:
             post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
-    if n := rescope_fix_rounds(store):
-        print(f"{run_id}: {n} granted fix round(s) now cover only what their own question covers")
     if n := reopen_unjudged(store):
         print(f"{run_id}: {n} finding(s) closed before a review saw the fix are open again")
         if tracker is not None and issue:

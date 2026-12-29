@@ -19,7 +19,6 @@ from factory_engine.store import StoreError
 # since which engine a record is written the new way -> the reader or repair older ones need
 READERS = (
     ("2.12.0", "open questions get the offer of a fix round"),
-    ("2.12.3", "granted fix rounds are narrowed to their question"),
     ("2.25.18", "tasks accepted without being built are built"),
     ("2.25.19", "a fix round without a start is known by its file grant"),
     ("2.25.22", "findings closed before their review are opened again"),
