@@ -28,7 +28,16 @@ from typing import Any, cast
 
 import jsonschema
 
-from factory_engine import cleanup, holdouts, integrate, ledger, leftovers, light, risk
+from factory_engine import (
+    cleanup,
+    holdouts,
+    integrate,
+    ledger,
+    leftovers,
+    light,
+    risk,
+    spec_patch,
+)
 from factory_engine.basetip import change_doc
 from factory_engine.close import closes_of
 from factory_engine.config import (
@@ -2536,12 +2545,20 @@ def _bare(text: str) -> str:
     return " ".join(text.lower().split()).strip(" \"'`.!?")
 
 
+def _stated(text: str) -> str:
+    """`_bare` without what a delta puts around a requirement: its id and a changed one's old text
+    in front, what it cites behind (`- req-2: (was) ... (now) The system shall ... [outcome-1]`)."""
+    text = re.sub(rf"^{spec_patch.ID}\s*:\s*", "", _bare(text), flags=re.I)
+    text = re.sub(r"^(?:\(was\).*?)?\(now\)\s*", "", text)
+    return _bare(spec_patch.TAGS.sub("", text))
+
+
 def issue_sentence(issue: str, quote: str) -> str:
-    """The whole line or sentence of `issue` that `quote` is (marker, case and spacing ignored),
-    else "": a fragment of a sentence does not state anything."""
-    want = _bare(quote)
+    """The whole line or sentence of `issue` that `quote` is (marker, case, spacing and what stands
+    around a requirement ignored), else "": a fragment of a sentence does not state anything."""
+    want = _stated(quote)
     parts = [p for line in issue.splitlines() for p in [line, *re.split(r"(?<=[.!?])\s+", line)]]
-    return next((p.strip() for p in parts if want and _bare(p) == want), "")
+    return next((p.strip() for p in parts if want and _stated(p) == want), "")
 
 
 def without_unstated_interactions(out: dict[str, Any], issue: str) -> dict[str, Any]:
@@ -2556,7 +2573,7 @@ def without_unstated_interactions(out: dict[str, Any], issue: str) -> dict[str, 
             continue
         sentence = issue_sentence(issue, str(got.get("quote") or ""))
         words = INTERACTIONS.get(str(got.get("kind")))
-        if sentence and (words is None or words.search(sentence)):
+        if sentence and (words is None or words.search(_stated(sentence))):
             kept.append(t)
         else:
             said = " ".join(str(t["requirement"]).split())[:80]
