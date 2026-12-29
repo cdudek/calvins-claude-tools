@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection
+from functools import lru_cache
 from typing import Any
 
 PARTS = (("did", "Done in the app"), ("saw", "What happened"), ("expected", "What it expects"))
@@ -28,19 +29,23 @@ _TOUCHES = re.compile(r"^\(the fix touches .*\)$", re.M)
 _EXACT = re.compile(r"[\w./:#@-]*[\d/._@#][\w./:#@-]*")  # a number, a path, a file, an identifier
 
 
+@lru_cache(maxsize=512)  # the hidden files are asked about for every row
 def _flat(text: str) -> str:
     return " ".join(_WORD.findall(text.lower()))
 
 
+@lru_cache(maxsize=512)
 def _runs(text: str) -> set[str]:
     words = _WORD.findall(text.lower())
     return {" ".join(words[i : i + RUN]) for i in range(len(words) - RUN + 1)}
 
 
+@lru_cache(maxsize=512)
 def _exact(text: str) -> set[str]:
     return {t.strip(".:-/") for t in _EXACT.findall(text.lower())} - {""}
 
 
+@lru_cache(maxsize=512)
 def _literals(hidden: str) -> set[str]:
     """The sample values of the hidden files: what stands in quotes there, but for a plain word."""
     found = {a or b for a, b in _LITERAL.findall(hidden)}
