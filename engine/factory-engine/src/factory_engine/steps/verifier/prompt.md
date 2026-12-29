@@ -112,9 +112,12 @@ The report is JSON, not text rows. `inputs.expected` is the request: `candidate`
 ```json
 {"testedRevision": "<full candidate SHA>", "holdoutDigest": "<expected.holdoutDigest, or none>",
  "requirements": [{"id": "req-1", "result": "PASS|FAIL|UNVERIFIED", "inputHash": "<copied from expected>", "candidate": "<candidate SHA>",
-   "expected": "...", "observed": "...", "command": "...", "label": "bug|gap (FAIL only)", "instances": []}],
+   "expected": "...", "observed": "...", "command": "...", "label": "bug|gap (FAIL only)", "instances": [],
+   "forBuilder": {"did": "...", "saw": "...", "expected": "..."}}],
  "scenarios": [{"id": "<scenario file or name>", "result": "PASS|FAIL|UNVERIFIED", "observed": "..."}],
  "findings": [{"severity": "blocker|major|minor|nit", "file": "<path>", "line": 0, "message": "<a neighbouring-flow or Important finding>", "files": ["<optional: every path the fix touches>"]}],
  "owner": [{"id": "<inputs.ownerFindings id>", "result": "PASS|FAIL", "evidence": "<what you saw>"}]}
 ```
+**`forBuilder` (every FAIL row).** The builder who repairs this reads only these words, so make them enough to find the fault: `did`, what you did in the app; `saw`, what happened; `expected`, what the requirement expects instead. One or two plain sentences each, in your own words. Describe the behaviour, and use the words of the requirement. Never copy from a hidden scenario: no quote, no number, name, file or sample value of it, no list of its steps, and do not mention that it exists. The engine drops all three when one of them gives something away, and the builder then gets the requirement alone.
+
 A PASS without the matching `inputHash` and `candidate` does not count; a missing id fails the whole report. The `Tested revision:` and `Holdout digest:` text lines of this prompt are replaced by this JSON, which has no verdict: code computes it from your rows. Every holdout scenario you ran is one `scenarios` row; a neighbouring flow that breaks is a `blocker` or `major` finding. A `PASS` row over a failing item still fails the report; a finding beside all-PASS rows does not.

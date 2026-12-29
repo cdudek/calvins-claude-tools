@@ -61,6 +61,7 @@ from factory_engine.stepkit import (
     shots,
     standards,
     statechart,
+    told,
     uicheck,
 )
 from factory_engine.stepkit import design as design_step
@@ -1164,6 +1165,8 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
         mark_retry(tasks, ms, ins["retry"])
     kind = str(ins.get("kind", "builder"))
     log = ins.get("log")
+    if kind in ("bug", "gap"):  # whatever the flow binds: the checker's own answer stays out
+        log = told.order(str(log or ""), tasks.records(), ms)
     what = (log if isinstance(log, str) else str(log))[:200]
     owner: list[Violation] = []
     if kind in ("suites", "gate"):  # before any attempt is charged
@@ -1314,13 +1317,13 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
     def account() -> dict[str, Any]:
         """What the round did, on record before its merge: a stop right after the merge must not
         turn a round that left something open into one that is done."""
-        told = {"kind": kind, "n": n, "note": note, "log": str(log), "undone": undone, "sha": sha,
-                "output": said.output, "earlier": earlier, "log_name": said.log_name}  # fmt: skip
+        did = {"kind": kind, "n": n, "note": note, "log": str(log), "undone": undone, "sha": sha,
+               "output": said.output, "earlier": earlier, "log_name": said.log_name}  # fmt: skip
         if kind != "conflict":
-            tasks.add({"t": "round", "M": ms, "T": task, "state": "built", "said": told})
-        return told
+            tasks.add({"t": "round", "M": ms, "T": task, "state": "built", "said": did})
+        return did
 
-    told = account()
+    did = account()
     fin = tasks.finish(task)
     if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
         first = outside_files(fin.text)
@@ -1332,7 +1335,7 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
         if said.unavailable:
             return stopped(said)
         sha = task_head(env, wt)
-        told = account()
+        did = account()
         fin = tasks.finish(task)
         same = outside_files(fin.text) if fin.kind == "refused" else set()
         if same and same == first:  # the same files refused twice: more retries change nothing
@@ -1348,19 +1351,19 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
     if fin.kind == "refused" and fin.spent and (outside := outside_files(fin.text)):
         if stop := scope_stop(env, ms, kind, n, task, outside, note):  # the budget went on these
             return stop
-    return _round_end(call, env, tasks, task, told, fin)
+    return _round_end(call, env, tasks, task, did, fin)
 
 
 def _round_end(
-    call: StepCall, env: NativeEnv, tasks: TasksPort, task: str, told: dict[str, Any], fin: Out
+    call: StepCall, env: NativeEnv, tasks: TasksPort, task: str, did: dict[str, Any], fin: Out
 ) -> Result:
-    """The result of a round that is over (`fin`), from what it did (`told`)."""
+    """The result of a round that is over (`fin`), from what it did (`did`)."""
     ms, cwd, todo = call.inputs["milestone"]["id"], cwd_of(call, env), []
-    kind, n, note, log, undone = (told[k] for k in ("kind", "n", "note", "log", "undone"))
-    what, sha, output, log_name = log[:200], told["sha"], told["output"], told["log_name"]
+    kind, n, note, log, undone = (did[k] for k in ("kind", "n", "note", "log", "undone"))
+    what, sha, output, log_name = log[:200], did["sha"], did["output"], did["log_name"]
     if kind == "review":
         todo = _todo(call.inputs)
-    round_out = _round_said(told["earlier"], output)  # both visits of the round, for the ledger
+    round_out = _round_said(did["earlier"], output)  # both visits of the round, for the ledger
     round_out["refuted"] += itemreport.refutations(todo, round_out)  # judged by the next review
     ledger = _ledger(round_out)
     gave_up = itemreport.blocked(todo, round_out)

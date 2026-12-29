@@ -36,6 +36,8 @@ class FakeChange:
         self.tests = tests or []
         self.past: set[str] = set()  # tests that got past their setup on the base commit
         self.withheld: set[str] = set()  # hidden checks the owner shipped without
+        self.secret: list[str] = []  # what the hidden files say
+        self.spec = ""
 
     def hidden_tests(self) -> list[Path]:
         return self.tests
@@ -54,6 +56,12 @@ class FakeChange:
 
     def withheld_checks(self) -> set[str]:
         return self.withheld
+
+    def hidden_text(self) -> list[str]:
+        return self.secret
+
+    def spec_text(self) -> str:
+        return self.spec
 
     def records(self) -> list[dict[str, Any]]:
         return self.recs

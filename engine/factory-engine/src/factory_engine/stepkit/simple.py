@@ -11,7 +11,7 @@ from typing import Any
 
 from factory_engine import integrate
 from factory_engine.basetip import ship_branch
-from factory_engine.stepkit import app, checks, itemreport, receipts, report, verify
+from factory_engine.stepkit import app, checks, itemreport, receipts, report, told, verify
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.findings import blocks, findings_of, format_finding, touched_line
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
@@ -125,31 +125,11 @@ ASKED = ("verify", "ux", "owner")
 
 
 def verify_feedback(kit: Kit, milestone: dict[str, Any]) -> str:
-    """What a builder may be told about a failed final verify: the public requirement ids, read from
-    the ledger rows on this candidate. Never the verifier's log, which can quote a holdout (its
-    scenario ids and what it observed)."""
+    """What a builder may be told about a failed final verify (`told.feedback`)."""
     port = kit.change if kit else None  # a triage with no change input has no ledger to read
     code = port.code_sha("HEAD", kit.cwd) if port else None
-    last = {
-        r["req"]: r.get("result")
-        for r in (port.records() if port else [])
-        if r.get("t") == "verify"
-        and r.get("M") == milestone.get("id")
-        and r.get("codeSha") == code
-        and r.get("req")
-    }
-    ids = sorted(q for q, v in last.items() if v == "FAIL" and q != "*report*")
-    if ids:
-        return (
-            f"final verify: requirement(s) {', '.join(ids)} fail. Fix the behaviour they describe."
-        )
-    if last.get("*report*") == "FAIL":
-        return (
-            "final verify: a hidden acceptance check failed. Re-check each requirement end to end."
-        )
-    return (
-        "final verify: the project's checks failed on this candidate. Run them and fix what fails."
-    )
+    return told.feedback(port.records() if port else [], milestone.get("id"), code or "-",
+                         "final verify")  # fmt: skip
 
 
 def carried_items(ins: dict[str, Any]) -> list[dict[str, Any]]:
@@ -457,13 +437,14 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         sections = {n: ins.get(n + "Log") or "" for n in code}
         held_by = [c for c in covered if granted and c.get("review") in (*RECHECKED, *ASKED)]
         touched, summary = "", ""
+        named = verify.may_name(kit) if kit and kit.change else (lambda p: True)
         if "verify" in sections:  # never the verifier's own log: it can quote a holdout
-            touched = touched_line(ins.get("verifyOut"))
+            touched = touched_line(ins.get("verifyOut"), named)
             said = [verify_feedback(kit, milestone_of(doc)), touched]
             sections["verify"] = summary = "\n".join(x for x in said if x)
         if unproven and granted and (ids := [i for i in unproven_why(ins)[0] if i not in gone]):
             code.append("verify")
-            touched = touched_line(ins.get("verifyOut"))
+            touched = touched_line(ins.get("verifyOut"), named)
             what = (
                 f"final verify: nothing proves requirement(s) {', '.join(ids)} on this candidate. "
                 "Add the test that shows the behaviour they describe, and fix what it finds."
@@ -493,8 +474,7 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         todo = round_todo(ins, code, sections, held_by)
         # the builder works from the items, not the log: granted findings need not name every
         # failing requirement's files, so those get their own item
-        owes = summary if unproven else touched
-        if owes and not any(owes in t["text"] for t in todo):
+        if summary and not any(summary in t["text"] for t in todo):
             todo.append(itemreport.item("verify", summary))
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
                               "code": bool(code), "todo": todo,

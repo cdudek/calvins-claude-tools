@@ -31,6 +31,7 @@ READERS = (
     ("2.25.44", "fix rounds and charges that name no visit"),
     ("2.25.45", "agent visits without a row in the ledger"),
     ("2.25.48", "stops that do not say what they wait for"),
+    ("2.25.51", "a failed check's answer without the engine's own mark"),
 )
 
 
