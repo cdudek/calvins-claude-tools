@@ -26,7 +26,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from factory_engine import board, cleanup, ledger, naming
+from factory_engine import board, cleanup, ledger, naming, waits
 from factory_engine.record import RunRecord
 from factory_engine.schema import PARK
 from factory_engine.stepkit import standing
@@ -234,19 +234,12 @@ def _waiting(
     while the PR is open; once every PR it names is merged the run is reopened as an owner's
     retry would reopen it, so the next resume goes on without a question."""
     urls = PR_URL.findall(rec.reason)
-    if rec.status != PARK or WAITING_FOR_MERGE not in rec.reason or not urls:
-        return []
+    if rec.status != PARK or WAITING_FOR_MERGE not in rec.reason or not urls or waits.again(rec):
+        return []  # one that came back after the merge is the owner's
     states = [_pr(shell, repo, u.rpartition("/")[2]) for u in urls]
     if all(s.get("mergedAt") for s in states):
         if not dry:
-
-            def reopen(r: RunRecord) -> None:
-                for q in r.questions:
-                    if q["kind"] == "stop" and q["status"] == "open":
-                        q["status"] = "superseded"
-                r.status, r.reason, r.reopened = "running", "", True
-
-            GitRefStore(repo, run_id).update(reopen)
+            GitRefStore(repo, run_id).update(waits.reopen_merged)
         return [f"run {run_id}: {', '.join(urls)} merged, {'would resume' if dry else 'resumed'}"]
     if dry:
         return []

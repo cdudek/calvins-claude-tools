@@ -26,12 +26,12 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-from factory_engine import board, ledger, naming, progress
+from factory_engine import board, ledger, naming, progress, waits
 from factory_engine.basetip import cut_ref
 from factory_engine.record import UNDETAILED, RunRecord, engine_revision, undetailed_ids
 from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
-from factory_engine.stepkit.checks import UNCHECKED, environment_park
+from factory_engine.stepkit.checks import UNCHECKED
 from factory_engine.stepkit.findings import (
     FIX_TOUCHES,
     findings_of,
@@ -43,9 +43,9 @@ from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Comment, Tracker, TrackerError
 from factory_engine.trackers.port import ENGINE_MARK, now_iso
 
-STOP, ITEM = "stop", "item"
+STOP, ITEM = waits.STOP, "item"
 OWNER, DEFAULT = "owner", "default"  # who decided: a human, or the engine on a recommended option
-OPEN, ANSWERED, SUPERSEDED = "open", "answered", "superseded"
+OPEN, ANSWERED, SUPERSEDED = waits.OPEN, "answered", waits.SUPERSEDED
 OWNER_PARK, OWNER_BLOCK = "parked by the owner", "blocked by the owner"  # reasons the owner's
 # own answer leaves behind: a stop the owner chose is never taken up again by default
 MAX_WORDS = 15
@@ -106,7 +106,8 @@ def owner_only(reason: str) -> bool:
     """The reason names one of the closed owner categories (money, secret, scope, ...)."""
     from factory_engine.stepkit.plan import OWNER_CATEGORIES
 
-    return bool(re.search(r"\b(" + "|".join(sorted(OWNER_CATEGORIES)) + r")\b", reason.lower()))
+    names = "|".join([*sorted(OWNER_CATEGORIES), "spend cap"])
+    return bool(re.search(rf"\b({names})\b", reason.lower()))
 
 
 def _one_sentence(text: str, n: int) -> str:
@@ -180,17 +181,43 @@ def _fix_option() -> dict[str, Any]:
 
 
 def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
+    return {**_stop_question(r, number), "place": waits.place(r.current or "", r.reason)}
+
+
+def _settled(r: RunRecord) -> set[str]:
+    """What earlier stop questions named and the owner decided: the next one does not ask it."""
+    names = {WAIVE: "waive", ACCEPT_OWNER: "owner"}
+    return {
+        str(x) for q in r.questions
+        if q["kind"] == STOP and q["status"] == ANSWERED and q.get("by", OWNER) == OWNER
+        and (act := next((o["action"] for o in q["options"] if o["key"] == q["answer"]), ""))
+        in names for x in q.get(names[act]) or []
+    }  # fmt: skip
+
+
+def _stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     step = r.current or "the run"
     if r.status == PARK and UNDETAILED in r.reason and (ids := undetailed_ids(_milestones(r))):
         return _undetailed_question(r, number, step, ids)
+    if waits.of(r).get("kind") == waits.ENVIRONMENT:
+        return _question(f"stop-{number}", STOP, step, "Is the machine mended?", r.reason, _keys([
+            _option("a", "Yes: go on", "retry", "The step runs again."),
+            _option("b", "Keep it parked", "park", "Nothing runs until you answer again."),
+        ]), never=True)  # fmt: skip
     if r.status == PARK and (urls := PR_URL.findall(r.reason)) and WAITING_FOR_MERGE in r.reason:
+        text = f"The run waits for your merge of {' and '.join(urls)}"
+        if waits.again(r):  # it came back after the merge
+            return _question(f"stop-{number}", STOP, step, text, r.reason, _keys([
+                _option("a", "Go on: it is merged", "retry", "The milestone starts.",
+                        "the engine saw the merge and stopped here again"),
+                _option("b", "Keep it parked", "park", "Nothing runs until you answer again."),
+            ]), never=True)  # fmt: skip
         options = [_option(
             "a", "Keep waiting", "park",
             "Nothing to do: the run goes on by itself once the PR is merged (the next status, "
             "resume or watch sees it).",
             "the milestone cannot start before that merge, so a retry would change nothing",
         )]  # fmt: skip
-        text = f"The run waits for your merge of {' and '.join(urls)}"
         return _question(f"stop-{number}", STOP, step, text, r.reason, _keys(options))
     close = _accept_open(r)
     if WAITS_FOR_PERSON in r.reason:
@@ -215,9 +242,11 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     builders = "triage" in r.reason and UNCHECKED not in r.reason or UNPROVEN.search(r.reason)
     fix = [_fix_option()] if r.current == "release" and (builders or owed) else []
     ids = [x for p in (UNPROVEN, NO_PASS, OWNER_NO_PASS) if r.current == "release"
-           and (m := p.search(r.reason)) for x in m.group(1).split(", ")]  # fmt: skip
+           and (m := p.search(r.reason)) for x in m.group(1).split(", ")
+           if x not in _settled(r)]  # fmt: skip
     waive = [_waive_option(ids)] if ids else []
-    accept = [_accept_owner_option(owed.group(1).split(", "))] if owed else []
+    owner = [x for x in owed.group(1).split(", ") if x not in _settled(r)] if owed else []
+    accept = [_accept_owner_option(owner)] if owner else []
     ship = [_ship_option()] if ship_ok(r) else []
     held = _held_approvals(r)
     approve = [_approve_option(held)] if held else []
@@ -244,8 +273,8 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     q = _question(f"stop-{number}", STOP, step, text, reason, _keys(options))
     if ids:
         q["waive"] = ids
-    if owed:
-        q["owner"] = owed.group(1).split(", ")
+    if owner:
+        q["owner"] = owner
     if held:
         q["approve"] = [i["id"] for i in held]
     return q
@@ -645,13 +674,15 @@ def surfacer(
 
         def record(r: RunRecord) -> None:
             seen = fingerprint(store, r)
+            r.waits = waits.of(r)
             for q in _stale(r):
                 q["status"] = SUPERSEDED
+            reword(r)
             stops = [q for q in r.questions if q["kind"] == STOP]
             if (
                 r.status in (BLOCKED, PARK)
                 and not any(q["status"] == OPEN for q in stops)
-                and not environment_park(r.reason)  # the owner fixes the machine and resumes
+                and asks_owner(r)
             ):
                 r.questions.append(stop_question(r, len(stops) + 1))
                 r.questions[-1]["seen"] = seen
@@ -673,7 +704,8 @@ def surfacer(
             q["kind"] == STOP and q["status"] == OPEN and q["posted"] for q in rec.questions
         ):
             _show(store, tracker, rec, issue)
-        elif rec.status in (DONE, "running"):  # not `running` any more, or sent on by default
+        elif rec.status in (DONE, "running") or waits.itself(rec.waits):
+            # not `running` any more, sent on by default, or it waits without a question
             _show(store, tracker, rec, issue)
         _status(store, tracker, rec, issue)
         return rec
@@ -693,6 +725,9 @@ def post_open(store: Store, tracker: Tracker, *, comment_answers: bool = False) 
     batch = unposted(rec)
     nums = naming.question_numbers(rec.questions, {q["id"] for q in batch}, issue)
     for q in batch:
+        if q.get("by") == DEFAULT:
+            _went_on(store, tracker, rec, q)
+            continue
         body = naming.with_header(
             render(q, issue, rec.run_id, comment_answers), slug, issue, f"Question {q['id']}"
         )
@@ -707,8 +742,48 @@ def post_open(store: Store, tracker: Tracker, *, comment_answers: bool = False) 
         # found again after a stop: a reply that came meanwhile still counts
         at = posted_at(q) if there else now_iso()
         _mark(store, q["id"], posted=True, issue=where, postedAt=at)
+    for q in rec.questions:
+        if q.get("reworded") and q["status"] == OPEN:
+            _show_reworded(store, tracker, rec, q, comment_answers)
     mirror(store, tracker)  # an answer whose tracker write failed is told now
     return store.load()
+
+
+def _show_reworded(
+    store: Store, tracker: Tracker, rec: RunRecord, q: dict[str, Any], comment_answers: bool
+) -> None:
+    issue = str(rec.issue["id"])
+    if (where := str(q.get("issue") or issue)) != issue:  # a comment stays as it was written
+        slug = str((rec.plan.get("change") or {}).get("slug") or rec.run_id)
+        body = naming.with_header(
+            render(q, issue, rec.run_id, comment_answers), slug, issue, f"Question {q['id']}"
+        )
+        try:
+            tracker.set_body(where, body)
+        except TrackerError:
+            return  # the next surface tries again
+    _mark(store, q["id"], reworded=False)
+
+
+def _went_on(store: Store, tracker: Tracker, rec: RunRecord, q: dict[str, Any]) -> None:
+    """A decision the engine took by itself is an entry in the history: one comment on the run
+    issue, no issue of its own and nobody asked. The owner can still choose otherwise there."""
+    issue, others = str(rec.issue["id"]), [o for o in q["options"] if o["key"] != q["answer"]]
+    other = "; ".join(
+        f"`/answer {q['id']}={o['key']} --rev {q['digest']}` {o['label'].lower()}" for o in others
+    )
+    text = "\n".join([
+        marker(q, rec.run_id),
+        f"**Went on by itself: {_label(q)}.** {_context(q['reason'])}",
+        *(["", f"To choose otherwise, comment here: {other}"] if other else []),
+    ])  # fmt: skip
+    try:  # told already when the engine was stopped before it wrote that down
+        if not any(marker(q, rec.run_id) in c.body for c in tracker.comments(issue)):
+            tracker.comment(issue, text)
+    except TrackerError as e:
+        _mark(store, q["id"], post_error=str(e))
+        return
+    _mark(store, q["id"], posted=True, issue=issue, postedAt=now_iso())
 
 
 def _ask_once(
@@ -760,15 +835,45 @@ def _one_line(text: str, n: int = 160) -> str:
     return flat if len(flat) <= n else flat[: n - 1] + "…"
 
 
+def asks_owner(r: RunRecord) -> bool:
+    """The stop is the owner's to end: anything but a machine to mend or a merge to wait for, or
+    one of these that came back after the run had gone on from it by itself."""
+    return not waits.itself(waits.of(r)) or waits.again(r)
+
+
+def decision(q: dict[str, Any]) -> list[Any]:
+    """What an open stop question decides: where the run stands, the ways on, and what they name.
+    The words of the reason are no part of it, but what a person is asked to do is, and so are
+    the pull requests it waits for."""
+    why = q["reason"]
+    named = why.partition(WAITS_FOR_PERSON)[2] or sorted(PR_URL.findall(why))
+    return [q["step"], q.get("place") or waits.place(q["step"], why), named,
+            [[o["key"], o["action"]] for o in q["options"]],
+            *(sorted(q.get(k) or []) for k in ("waive", "owner", "approve"))]  # fmt: skip
+
+
+def _same_decision(r: RunRecord, q: dict[str, Any]) -> bool:
+    return q["reason"] == r.reason or decision(q) == decision(stop_question(r, 0))
+
+
 def _stale(r: RunRecord) -> list[dict[str, Any]]:
-    """Open stop questions that no longer describe the run: it moved on, or stopped elsewhere."""
-    now = (r.current or "the run", r.reason)
-    stopped = r.status in (BLOCKED, PARK)
+    """Open stop questions that no longer describe the run: it moved on, stopped elsewhere, or
+    waits for something that ends by itself."""
+    stopped = r.status in (BLOCKED, PARK) and asks_owner(r)
     return [
         q for q in r.questions
         if q["kind"] == STOP and q["status"] == OPEN
-        and (not stopped or (q["step"], q["reason"]) != now)
+        and (not stopped or q["step"] != (r.current or "the run") or not _same_decision(r, q))
     ]  # fmt: skip
+
+
+def reword(r: RunRecord) -> None:
+    """The open stop question says what the run says now: the same decision, the same question."""
+    for q in r.questions:
+        if q["kind"] == STOP and q["status"] == OPEN and q["reason"] != r.reason:
+            new = stop_question(r, int(q["id"].rpartition("-")[2]))
+            q.update({k: new[k] for k in ("text", "reason", "options", "digest", "never")})
+            q["reworded"] = bool(q["posted"])  # its issue still shows the old words
 
 
 def _owed(r: RunRecord) -> bool:
@@ -776,9 +881,12 @@ def _owed(r: RunRecord) -> bool:
     stop_open = any(q["kind"] == STOP and q["status"] == OPEN for q in r.questions)
     return (
         bool(_stale(r))
-        or (r.status in (BLOCKED, PARK) and not stop_open and not environment_park(r.reason))
+        or (r.status in (BLOCKED, PARK) and not stop_open and asks_owner(r))
+        or r.waits != waits.of(r)
         or (r.status != DONE and any(i["id"] not in have and not i.get("closed") for i in r.items))
         or (r.status != DONE and bool(_replaced(r)))
+        or any(q["kind"] == STOP and q["status"] == OPEN and q["reason"] != r.reason
+               for q in r.questions)  # fmt: skip
     )
 
 
@@ -849,6 +957,20 @@ def guard_key(r: RunRecord, q: dict[str, Any]) -> str:
     out (a fix/check cycle changes the step name and the counts, not the cause)."""
     reason = " ".join(q["reason"].lower().split())
     return f"{r.run_id}|{re.sub(r'[0-9a-f]{7,}|(?<![a-z])[0-9]+', '#', reason)}"
+
+
+def may_retry(r: RunRecord, q: dict[str, Any]) -> bool:
+    """A new engine may take this open stop's retry by itself: no default went on it (one for each
+    stop, whichever comes first), and it offers none of the owner's real choices (a paid round,
+    shipping without a requirement, a protected file), and the owner did not park it."""
+    theirs = (FIX_ROUND, WAIVE, SHIP, ACCEPT_OWNER, APPROVE_PATHS)
+    return (
+        any(o["action"] == "retry" for o in q["options"])
+        and guard_key(r, q) not in r.defaulted
+        and not q.get("never")
+        and not q["reason"].startswith((OWNER_PARK, OWNER_BLOCK))
+        and not any(o["action"] in theirs for o in q["options"])
+    )
 
 
 def fingerprint(store: Store, r: RunRecord) -> str:
@@ -957,7 +1079,12 @@ def comment_answers(
                         record_answer(store, qid, key, rev)
                         done.append(f"{qid}={key}")
                     except AlreadyAnswered as e:
-                        late_reply(store, tracker, issue, e.qid, key, c.at)
+                        if not (q := _by_itself(store, e.qid, key, rev)):
+                            late_reply(store, tracker, issue, e.qid, key, c.at)
+                        elif key == q["answer"]:
+                            _mark(store, e.qid, confirmed=True)
+                        elif override(store, tracker, issue, e.qid, key):
+                            done.append(f"{qid}={key}")
                     except AnswerError as e:
                         refused.append(str(e))
                 continue
@@ -965,6 +1092,16 @@ def comment_answers(
     if done or changed:
         after_answer(store, tracker)
     return done, refused
+
+
+def _by_itself(store: Store, qid: str, key: str, rev: str) -> dict[str, Any]:
+    """The question when the engine decided it, the owner has not spoken yet and `key` is one of
+    its options as `rev` shows them, else {}."""
+    rec = store.load()
+    q = _find(rec, qid) if rec else {}
+    mine = q.get("by") == DEFAULT and not q.get("engine") and not q.get("confirmed")
+    known = q.get("digest") == rev and key in {o["key"] for o in q["options"]}
+    return q if mine and known else {}
 
 
 def _plain_reply(
@@ -1179,6 +1316,7 @@ def after_answer(store: Store, tracker: Tracker | None) -> None:
 
 
 MOVED = "No longer asked: the run moved on"
+BY_ITSELF = "No longer asked: the run goes on by itself once what it waits for is there"
 
 
 def _moved_on(rec: RunRecord, q: dict[str, Any]) -> bool:
@@ -1202,7 +1340,8 @@ def mirror(store: Store, tracker: Tracker) -> None:
         if q["status"] == SUPERSEDED:
             if not q.get("posted"):
                 continue
-            text = MOVED
+            by_itself = rec.status in (BLOCKED, PARK) and waits.itself(rec.waits)
+            text = BY_ITSELF if by_itself else MOVED
             if new := next((x for x in rec.questions if x["id"] == q.get("replacedBy")), None):
                 if not (new.get("posted") and new.get("issue")):
                     continue  # the pointer waits until the new question has an issue
@@ -1217,7 +1356,9 @@ def mirror(store: Store, tracker: Tracker) -> None:
         else:
             text = f"Decided: {_label(q)} (by {q.get('by', OWNER)})"
         where = q.get("issue") or issue
-        if where == issue and (text == MOVED or text.startswith("Replaced by")):
+        if where == issue and (
+            text in (MOVED, BY_ITSELF) or text.startswith("Replaced by") or q.get("by") == DEFAULT
+        ):
             _mark(store, q["id"], mirrored=True, **extra)  # asked as a comment: nothing to close
             continue
         try:

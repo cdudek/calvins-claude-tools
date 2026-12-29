@@ -93,10 +93,10 @@ These rules hold for every milestone.
 
 - **Result:** Everything that costs money or changes something outside (an agent's visit, a fix round, a push, a pull request, a question) is one operation with one id. The ledger holds its start and its end with the result. The run record only points to it.
 - **Tasks:**
-  - [ ] The id is made from the run, the step, what goes in and which attempt it is, so a resume works out the same id again.
-  - [ ] Start is written before the work, the result right after it. A resume that finds a result uses it. One that finds only a start looks at Git or GitHub by that id and then finishes the entry or does the work.
-  - [ ] Move one kind at a time, each in its own pull request: fix rounds first, then agent visits, then pushes and pull requests, then questions.
-  - [ ] Only the process that drives the run may write results.
+  - [x] The id is made from the run, the step, what goes in and which attempt it is, so a resume works out the same id again.
+  - [x] Start is written before the work, the result right after it. A resume that finds a result uses it. One that finds only a start looks at Git or GitHub by that id and then finishes the entry or does the work.
+  - [x] Move one kind at a time, each in its own pull request: fix rounds first, then agent visits, then pushes and pull requests, then questions.
+  - [x] Only the process that drives the run may write results.
 - **Proof:** The tool of M1 stops after every write of every kind: one logical result, no second bill for finished work.
 - **Useful alone:** Each kind closes its own gap as soon as it is moved.
 - **Runs under way:** A reader turns old round, retry and grant entries into operations when it reads them. What it cannot match counts as not finished, and Git decides whether its work is there.
@@ -106,10 +106,10 @@ These rules hold for every milestone.
 
 - **Result:** A stop says what it waits for: a changed environment, a merge, a measurement on a device, a permission, or a decision about scope. The engine deals with the first two itself. The owner gets the last three, once each.
 - **Tasks:**
-  - [ ] Each stop names its kind and the condition that ends it, as data and not only as a sentence.
-  - [ ] When that condition changes (disk space, login, a merged pull request, a new engine version), the run goes on by itself, once for each change. It is an entry in the history, not a question.
-  - [ ] A question belongs to its decision, not to its wording. New wording updates the same question.
-  - [ ] An answer covers what the question named. The next stop does not ask that part again.
+  - [x] Each stop names its kind and the condition that ends it, as data and not only as a sentence.
+  - [x] When that condition changes (disk space, login, a merged pull request, a new engine version), the run goes on by itself, once for each change. It is an entry in the history, not a question.
+  - [x] A question belongs to its decision, not to its wording. New wording updates the same question.
+  - [x] An answer covers what the question named. The next stop does not ask that part again.
 - **Never answered by the engine:** money, production, secrets, security risks, deleting data, scope, protected files, measurements on real devices, shipping something unproven.
 - **Proof:** Replaying the audit's 39 stop questions leaves only those that need a person. The same stop replayed gives one question.
 - **Useful alone:** Fewer interruptions. In the audit 20 posted stops were answered by the engine itself and 13 by the owner with "retry".
@@ -171,3 +171,4 @@ Decided on 2026-12-28.
 - 2026-12-29: M5, second part, built: an agent's finished answer is used after a stop. The last of the five gaps is closed.
 - 2026-12-29: M5, third part, built: a push, a pull request and its merge are each one operation on record.
 - 2026-12-29: M5, fourth part, built: a question is one operation on record. All of M5 is written.
+- 2026-12-29: M6 built. The replay covers all 21 runs on the machine, not only the 39 stops of the audit: of 313 stop questions 140 would no longer be asked. Of 30 retries by the owner whose engine is known, 24 followed a new engine, which now goes on without asking.

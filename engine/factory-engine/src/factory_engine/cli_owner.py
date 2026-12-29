@@ -19,7 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cleanup, cli_go, ledger, models, repos, ui
+from factory_engine import cleanup, cli_go, ledger, models, repos, ui, waits
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.end import cmd_end, ended, free_folders, hold_folders
@@ -33,9 +33,7 @@ from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.questions import (
     ANSWERED,
     DEFAULT,
-    FIX_ROUND,
     OPEN,
-    WAIVE,
     AnswerError,
     after_answer,
     apply_answers,
@@ -43,6 +41,7 @@ from factory_engine.questions import (
     dedupe_questions,
     file_findings,
     guard_key,
+    may_retry,
     poll_answers,
     post_open,
     rebuild_never_built,
@@ -402,10 +401,8 @@ def retry_on_new_engine(repo: Path, run_id: str, store: Store, rec: RunRecord) -
     q, now = open_question(rec), engine_revision()
     was = parked_on(repo, run_id)
     retry = next((o for o in (q or {}).get("options", []) if o.get("action") == "retry"), None)
-    if q is None or retry is None or not was or was == now or guard_key(rec, q) in rec.defaulted:
-        return ""  # a default already went on this stop: one per stop, whichever comes first
-    if q.get("never") or any(o["action"] in (FIX_ROUND, WAIVE) for o in q["options"]):
-        return ""  # the owner's real choices (a paid round, shipping without a requirement)
+    if q is None or retry is None or not was or was == now or not may_retry(rec, q):
+        return ""
     try:
         record_answer(store, q["id"], retry["key"], q["digest"], by=DEFAULT)
     except AnswerError:
@@ -584,7 +581,7 @@ def _resume_claimed(
         store.update(park)
         print(f"{run_id}: parked: {why}")
         return 1
-    if rec.status == PARK and not (environment_park(rec.reason) and not open_question(rec)):
+    if rec.status == PARK and (not environment_park(rec.reason) or waits.holds(rec)):
         print(f"{run_id}: parked: {rec.reason}")
         if q := open_question(rec):
             print(f"answer it first: factory answer {ident} {q['id']}=<option> --rev {q['digest']}")

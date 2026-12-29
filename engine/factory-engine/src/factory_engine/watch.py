@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import subprocess
 import sys
 import time
@@ -24,8 +25,20 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from factory_engine import waits
 from factory_engine.intake import Host, check_intake
-from factory_engine.questions import poll_answers, post_open, since_of, unposted, unwritten, watched
+from factory_engine.questions import (
+    OPEN,
+    STOP,
+    may_retry,
+    poll_answers,
+    post_open,
+    since_of,
+    unposted,
+    unwritten,
+    watched,
+)
+from factory_engine.record import RUNNING, RunRecord
 from factory_engine.runs import current_runs, list_runs
 from factory_engine.schema import BLOCKED, PARK
 from factory_engine.store import GitRefStore, StoreError
@@ -151,6 +164,53 @@ def start_resume(repo: Path, issue: str) -> subprocess.Popen[bytes]:
         )  # fmt: skip
 
 
+def merged(url: str) -> bool:
+    """The pull request is merged, as GitHub says now; no answer is a no."""
+    try:
+        p = subprocess.run(["gh", "pr", "view", url, "--json", "mergedAt", "-q", ".mergedAt"],
+                           capture_output=True, text=True, timeout=30)  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0 and bool(re.match(r"\d{4}-", p.stdout.strip()))
+
+
+STARTED = "started"  # what is noted once a run that was set going is driven
+
+
+def go_on(repo: Path, run_id: str, rec: RunRecord, merged: Callable[[str], bool]) -> str:
+    """What changed so that this stopped run may go on by itself, "" when it waits on or is the
+    owner's to decide. `_started` writes it down once the run is started: each change starts it
+    once, and a watcher that ends in between loses none."""
+    asked = [q for q in rec.questions if q["status"] == OPEN and q["kind"] == STOP]
+    if rec.status == RUNNING:
+        change = STARTED  # merged and set going already, but nobody drives it
+    elif asked:  # only the owner or a new engine answers, and that one only a park
+        mine = rec.status == PARK and all(may_retry(rec, q) for q in asked)
+        change = waits.new_engine(rec.waits) if mine else ""
+    else:
+        fresh = waits.itself(rec.waits) and not waits.again(rec)
+        change = waits.met(repo, rec.waits, merged) if fresh else ""
+    if not change or waits.key(rec.waits, change) in rec.went_on:
+        return ""
+    if rec.waits.get("kind") == waits.MERGE and rec.status == PARK and not asked:
+
+        def reopen(r: RunRecord) -> None:
+            if r.status != PARK or r.waits != rec.waits:
+                raise LookupError("it moved on")
+            waits.reopen_merged(r)
+
+        try:
+            GitRefStore(repo, run_id).update(reopen)
+        except LookupError:
+            return ""
+        return STARTED
+    return change
+
+
+def _started(repo: Path, run_id: str, w: dict[str, Any], change: str) -> None:
+    GitRefStore(repo, run_id).update(lambda r: r.went_on.append(waits.key(w, change)))
+
+
 def sweep_answers(
     repos: list[Path],
     tracker_for: Callable[[Path], tuple[Tracker | None, TrackerConfig]],
@@ -187,8 +247,26 @@ def sweep_answers(
             else (i, r)
             for i, r in stops
         ]
-        if not stops:
+        waiting = [(i, r) for i, r in found
+                   if "/" not in i and r.waits and (
+                       r.status in (BLOCKED, PARK)
+                       # a look at the status took it up again already; nobody drives it yet
+                       or (r.reopened and r.waits.get("kind") == waits.MERGE))]  # fmt: skip
+        if not stops and not waiting:
             continue
+        for run_id, rec in waiting:
+            key = (str(repo), run_id)
+            if _lease_held(rec, repo) or (
+                (proc := running.get(key)) is not None and proc.poll() is None
+            ):
+                continue
+            if change := go_on(repo, run_id, rec, merged):
+                issue = str(rec.issue.get("id") or run_id)
+                print(f"{run_id}: {change}: it goes on by itself", file=sys.stderr)
+                running[key] = spawn(repo, issue)
+                _started(repo, run_id, rec.waits, change)
+                started.append((repo, issue))
+                break  # one in a pass: a new engine must not wake every run at once
         ids = sorted({w for _, r in stops for w in watched(r)})
         try:
             since = min((since_of(r) for _, r in stops if watched(r)), default="")

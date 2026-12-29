@@ -12,7 +12,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from factory_engine import ledger, naming
+from factory_engine import ledger, naming, waits
 from factory_engine.record import RunRecord, now_utc
 from factory_engine.stepkit import standing
 from factory_engine.store import GitRefStore, Store
@@ -231,6 +231,10 @@ def _events(
             why = plain_reason(rec.reason).rstrip(".")
             text = f"Stopped: {why}. Waiting for you: #{q['issue']}."
             out.append((f"stopped:{q['id']}", text))
+    if waits.itself(rec.waits) and not open_q and rec.status in ("blocked", "park"):
+        n = len(rec.went_on)  # the same stop after it went on once is told again
+        text = f"Stopped: {plain_reason(rec.reason).rstrip('.')}. No answer needed."
+        out.append((f"waits:{rec.waits['at']}:{rec.waits['why'][:60]}:{n}", text))
     return out
 
 
