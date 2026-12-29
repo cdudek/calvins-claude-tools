@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import gate_run, holdouts, ledger, leftovers, repos
+from factory_engine.agents.once import Once
 from factory_engine.agents.port import AgentRouter, plan
 from factory_engine.agents.scripts import CommandPort, argv_for
 from factory_engine.change import Change
@@ -46,7 +47,7 @@ _BEARER = re.compile(r"(?i)(bearer\s+)\S+")
 PAID_REVIEWS = ("security-review", "final-verify", "standards-review")
 # what the reviews themselves write to the ledger (and the mark of a resume): anything else that is
 # new there, such as an owner's answer or a builder's proof, may change what a review is asked
-REVIEW_ROWS = {"verify", "owner-check", "proof", "attempt", "resume", "deviations"}
+REVIEW_ROWS = {"verify", "owner-check", "proof", "attempt", "resume", "deviations", "visit"}
 
 
 def review_candidate(ctx: RunContext, plan: dict[str, Any], uses: str) -> str:
@@ -104,6 +105,8 @@ class PortSet:
         approved = gate_run.approved_plan(ctx.repo, change if isinstance(change, dict) else {})
         ctx = replace(ctx, longer=max(ctx.longer, gate_run.longer(approved)))
         agent = agent or AgentRouter(ctx)
+        if slug := str(change.get("slug") or "") if isinstance(change, dict) else "":
+            agent = Once(agent, ctx, slug, lambda uses: review_candidate(ctx, plan or {}, uses))
         env = NativeEnv(ctx=ctx, agent=agent, plan=plan or {}, shell=RealShell())
         if defs is not None:  # a child builds its own router: its logs go to its own run folder
             env.subflow = make_subflow(ctx, defs, override)

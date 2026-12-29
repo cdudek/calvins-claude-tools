@@ -44,7 +44,7 @@ TYPES = {
     "dropped", "nochange", "merged", "handoff", "gate", "decided", "rekey", "hardener", "score",
     "grant", "pruned", "evidence", "proof", "resume", "sample", "retry", "deferred", "answer",
     "reopen", "followup", "owner-finding", "owner-check", "local-ci", "round",
-    "deviations", "recheck",
+    "deviations", "recheck", "visit",
 }  # fmt: skip
 
 
@@ -122,13 +122,15 @@ def pruned(records: list[Record]) -> set[int]:
 def still_mine(records: list[Record], new: Record) -> None:
     """A piece of work ends by the process that began it last. One that slept while another took
     the run over holds an answer to work that is no longer its own."""
-    if new.get("state") != "ended" or not new.get("driver"):
+    first = {"ended": "begun", "answered": "asked"}.get(str(new.get("state")))
+    if not first or not new.get("driver"):
         return
-    same = {k: new.get(k) for k in ("M", "T")}
-    begun = latest(records, new["t"], state="begun", **same)
+    same = {k: new.get(k) for k in ("M", "T", "op")}
+    begun = latest(records, new["t"], state=first, **same)
     if begun and begun.get("driver") not in (None, new["driver"]):
         raise Superseded(
-            f"another process drives {new.get('T')} of this run now: this one ends without a result"
+            f"another process drives {new.get('T') or new.get('step')} of this run now: "
+            "this one ends without a result"
         )
 
 
