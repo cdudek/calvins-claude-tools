@@ -55,9 +55,9 @@ These rules hold for every milestone.
 
 - **Result:** One function reads the ledger and Git and answers for each requirement (seen here, still valid from an earlier commit, fails on the base too, not verified, waived by the owner) and for each milestone (open, handed over, merged, reopened, held). Each answer carries its reason and the commit it rests on.
 - **Tasks:**
-  - [ ] The function, without any input or output of its own, in a new module next to the receipts.
-  - [ ] Merging a milestone, the release gate, the release step and the final check ask it. The rule "the change cannot reach it" moves there and exists once.
-  - [ ] For one version, old and new answers are both worked out and a difference is written to the run's log. The stricter one counts.
+  - [x] The function, without any input or output of its own, in a new module next to the receipts.
+  - [x] Merging a milestone, the release gate, the release step and the final check ask it. The rule "the change cannot reach it" moves there and exists once.
+  - [x] For one version, old and new answers are both worked out and a difference is written to the run's log. The stricter one counts.
   - [ ] The next version drops the old answers.
 - **Proof:** Replayed histories give the same release decisions as before, except the listed cases where the old answer was wrong.
 - **Useful alone:** A release cannot be called proven in one place and unproven in another.
@@ -165,3 +165,4 @@ Decided on 2026-12-28.
 - 2026-12-28: Approved by the owner with the three recommended choices.
 - 2026-12-29: M1 is on `main`, with the repairs its tool led to (2.25.36 to 2.25.39).
 - 2026-12-29: M4 built, straight to `main`. The owner's replies are read as before, between the steps of the whole run. Reading them in the middle of a milestone stays open: no milestone ever did, so waiting inside the step loses nothing.
+- 2026-12-29: M2 built, for the release branch. Old and new answers were compared on the records of 18 real runs: "merged" and the gates never differ. They differ where the old answer was wrong: a pass that a later look refuted (13 answers about work that needed no change), and a pass the last final check did not see (9 reports). The old answers go once a real build has run with both.

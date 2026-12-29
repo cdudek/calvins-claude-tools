@@ -15,9 +15,11 @@ import hashlib
 import json
 import re
 import shutil
+import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +33,9 @@ from factory_engine.stepkit import (
     baseline,
     proof,
     receipts,
+    report,
     shots,
+    standing,
     statechart,
     uimeasure,
     uireplay,
@@ -812,11 +816,42 @@ def _shipped_anyway(parent: Any, gone: list[str]) -> bool:
     )  # fmt: skip
 
 
+def unseen(
+    kit: Kit, ins: dict[str, Any], rep: Any, code: str, waived: Collection[str],
+    withheld: Collection[str],
+) -> tuple[list[str], list[str]]:  # fmt: skip
+    """(requirements, hidden checks) whose pass is on record for this candidate and that nobody saw
+    pass on it. For one version both rules answer, `standing` and the one before it, and what
+    either of them misses is looked at once more; a difference goes to the step's log (ids and
+    states only: a row's words can quote a hidden scenario)."""
+    reqs, hidden = verify.unshown(kit, rep, "HEAD", waived, withheld)
+    c = standing.Candidate(
+        kit.change.records(), code, kit.change.holdout_digest(), rep,
+        cache(lambda rev: kit.change.code_sha(rev, kit.cwd)),
+        cache(lambda rev: verify._diff(kit, "--name-only", rev, "HEAD")), waived,
+    )  # fmt: skip
+    accepted = {str(u.get("id")) for u in ins.get("unproven") or []}  # the PR names these
+    asked = [r for r in ins.get("requirements") or [] if r not in accepted]
+    now = {r: standing.requirement(c, r) for r in asked}
+    more = [r for r, s in now.items() if s.recorded and not s.proven]
+    rows = verify.worst(rep.get("scenarios") or []) if c.report() else []
+    looked = {str(s.get("id")): standing.shown(c, s) for s in rows
+              if isinstance(s, dict) and s.get("result") == "PASS"
+              and report._sid(s.get("id")) not in withheld}  # fmt: skip
+    blind = [i for i, s in looked.items() if not s.proven]
+    for r in sorted(set(more) ^ {x for x in reqs if x in now}):
+        s, was = now[r], "not seen" if r in reqs else "proven"
+        print(f"standing differs: {r}: {was} before, now {s.state} ({s.why})", file=sys.stderr)
+    if odd := set(blind) ^ set(hidden):
+        print(f"standing differs: {len(odd)} hidden check(s)", file=sys.stderr)
+    return list(dict.fromkeys([*reqs, *more])), list(dict.fromkeys([*hidden, *blind]))
+
+
 def ask_check(
     kit: Kit, ins: dict[str, Any], code: str, branch: str, base: str
 ) -> tuple[dict[str, Any] | None, str]:
     """(the step's result, "") that asks for the final check of this candidate again, when its last
-    report holds passes nobody saw here (`verify.unshown`: carried by an older engine). (None, "")
+    report holds passes nobody saw here (`unseen`: carried by an older engine). (None, "")
     when there is none. Asked once per candidate: passes a check that ran since left unseen stop
     the release, or, with a check that stayed unverified, are (None, why): the owner's to accept."""
     waived, withheld = receipts.waived(kit.change.records()), kit.change.withheld_checks()
@@ -825,7 +860,7 @@ def ask_check(
     ran = asked and (ins.get(visits) is None or asked.get("visits") != ins[visits])
     if asked and ran and (not isinstance(rep, dict) or rep.get("evaluated") is False):
         return None, str(asked["why"])  # it ran and reached no verdict: still nobody saw them
-    reqs, hidden = verify.unshown(kit, rep, "HEAD", waived, withheld)
+    reqs, hidden = unseen(kit, ins, rep, code, waived, withheld)
     if not reqs and not hidden:
         return None, ""
 

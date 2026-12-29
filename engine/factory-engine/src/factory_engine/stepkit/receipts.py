@@ -14,6 +14,8 @@ import re
 from collections.abc import Collection
 from typing import Any
 
+from factory_engine.stepkit import standing
+
 Records = list[dict[str, Any]]
 SETTLED = ("accepted", "nochange", "dropped")
 KEPT = ("accepted", "nochange")
@@ -298,7 +300,8 @@ def nothing_built(recs: Records, m: dict[str, Any]) -> list[str]:
             outcome(recs, ms, t["id"]) for t in m.get("tasks", []) if req in t.get("covers", [])
         ]
         kept = [o for o in kept if o in KEPT]
-        if kept and set(kept) == {"nochange"} and not has_pass(recs, ms, req):
+        holds = has_pass(recs, ms, req) and standing.already_holds(recs, ms, req).proven
+        if kept and set(kept) == {"nochange"} and not holds:
             out.append(req)
     return out
 
@@ -356,6 +359,13 @@ def verified(recs: Records, req: str, code: str, holdout: str | None) -> bool:
     return bool(r) and r is not None and r.get("result") == "PASS" and r.get("digest") == holdout
 
 
+def proven(recs: Records, req: str, code: str, holdout: str | None) -> bool:
+    """The gate's question: does the ledger hold a verifier's pass for this very code? Both the
+    answer from before `standing` and its own must say so, for one version."""
+    now = standing.requirement(standing.Candidate(recs, code, holdout), req)
+    return verified(recs, req, code, holdout) and now.recorded
+
+
 def milestone_missing(
     recs: Records, m: dict[str, Any], code: str, holdout: str | None, verify: bool = True
 ) -> list[str]:
@@ -368,7 +378,7 @@ def milestone_missing(
     if not latest(recs, "gate", M=ms, codeSha=code):
         missing.append(f"gate: no gate receipt for {ms} at code {code}")
     # lean cadence: a milestone without an agent verifier is proved at the release's final verify
-    gaps = [r for r in kept_requirements(recs, m) if not verified(recs, r, code, holdout)]
+    gaps = [r for r in kept_requirements(recs, m) if not proven(recs, r, code, holdout)]
     if verify and gaps:
         missing.append(f"verify: no verifier PASS at code {code} for {', '.join(gaps)}")
     if empty := nothing_built(recs, m):
@@ -394,7 +404,9 @@ def release_missing(
     for m in milestones:
         outs = [outcome(recs, m["id"], t["id"]) for t in m.get("tasks", [])]
         built = bool(outs) and all(o in SETTLED for o in outs) and any(o in KEPT for o in outs)
-        if not built or (integration and not merged(recs, m["id"])):
+        stands = merged(recs, m["id"])
+        stands = stands and standing.milestone(recs, m["id"]).state == standing.MERGED
+        if not built or (integration and not stands):
             missing.append(
                 f"integrity: {m['id']} is not built" + (" and merged" if integration else "")
             )
@@ -414,7 +426,7 @@ def release_missing(
         r for m in milestones for r in m.get("covers", []) if r not in kept_requirements(recs, m)
     }
     excused |= set(unproven)
-    gaps = [r for r in requirements if r not in excused and not verified(recs, r, code, holdout)]
+    gaps = [r for r in requirements if r not in excused and not proven(recs, r, code, holdout)]
     if gaps:
         missing.append(f"verify: no verifier PASS at the release candidate for {', '.join(gaps)}")
     if open_ := owner_open(

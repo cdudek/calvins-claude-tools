@@ -8,7 +8,6 @@ appends the `verify` records itself, so `integrate` and the receipts read the sa
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Collection, Mapping
 from functools import cache
 from pathlib import Path
@@ -22,19 +21,11 @@ from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.checks import UNCHECKED as UNCHECKED
 from factory_engine.stepkit.findings import format_finding, is_blocking, touched_line
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
+from factory_engine.stepkit.standing import CHECK_RUN as CHECK_RUN
+from factory_engine.stepkit.standing import TEST_PATH as TEST_PATH
+from factory_engine.stepkit.standing import is_doc, said_in, seen_at, unreached
 
 PREFIX = "verifier"
-
-TEST_PATH = re.compile(
-    r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$"
-)
-
-
-def is_doc(path: str) -> bool:
-    """Documentation: `docs/**`, and markdown at the root. Elsewhere it can be a part of the product
-    (a prompt, a page's copy)."""
-    page = path.lower().endswith((".md", ".mdx")) and "/" not in path
-    return page or path.startswith("docs/")
 
 
 def _diff(kit: Kit, *args: str) -> list[str] | None:
@@ -49,7 +40,6 @@ def docs_only_between(kit: Kit, old: str, new: str) -> bool:
     return names is not None and all(is_doc(p) or not checks.is_code(p) for p in names)
 
 
-CHECK_RUN = "the engine's own check run"  # the `command` of a row only a configured check proves
 MISSING_SCENARIOS = "hidden scenarios missing for this change"
 
 
@@ -122,37 +112,6 @@ def checks_prove(
     )
 
 
-def said_in(row: dict[str, Any]) -> str:
-    """What a row says it rests on. A carried row keeps the words of the look it came from."""
-    if "saw" in row:
-        return str(row["saw"])
-    return " ".join(str(row.get(k) or "") for k in ("expected", "observed", "command"))
-
-
-def unreached(changed: list[str] | None, row: dict[str, Any]) -> bool:
-    """Shown in code: the paths that `changed` since `row` was seen cannot change what it saw. Only
-    test files, documentation (`is_doc`) and what is no code (changes/, specs/, .factory/) did, and
-    the row names none of them. An import graph, a file list or a small diff does not show it, and
-    an unreadable diff (None) shows nothing."""
-    said = said_in(row)
-    return changed is not None and all(
-        (is_doc(p) or TEST_PATH.search(p)) and Path(p).name not in said
-        for p in changed
-        if checks.is_code(p)
-    )
-
-
-def seen_at(row: dict[str, Any], was: str, evaluated: bool) -> str:
-    """The revision somebody saw this row pass at, "" when nobody did. Only a report `evaluate` went
-    through says it (`passedAt`, else the revision it tested): in any other one, also of an engine
-    before 2.25.25, a PASS may have been carried itself, so it is "unknown" and looked at."""
-    if row.get("result") == "FAIL" or row.get("command") == CHECK_RUN:
-        return ""
-    if evaluated and row.get("passedAt"):
-        return str(row["passedAt"])
-    return "" if row.get("result") != "PASS" else was if evaluated else "unknown"
-
-
 def unshown(
     kit: Kit, rep: Any, cand: str, waived: Collection[str] = (), withheld: Collection[str] = ()
 ) -> tuple[list[str], list[str]]:
@@ -160,7 +119,9 @@ def unshown(
     `cand`: a report no `evaluate` of this rule went through (an older engine's), or a pass from
     code that `cand` has changed in a way that can reach it. Without the ones the owner ships
     without. Nothing for a report this engine refused: that check ran and stayed unverified, and
-    the release says so."""
+    the release says so.
+    shortcut: the answer from before `standing`, kept beside it for one version: `publish.unseen`
+    compares the two; it goes with the next version."""
     if not isinstance(rep, dict) or rep.get("evaluated") is False:
         return [], []
     was, evaluated = str(rep.get("testedRevision") or ""), rep.get("evaluated") is True
