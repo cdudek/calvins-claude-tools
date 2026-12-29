@@ -5,6 +5,12 @@ version warning, the **Mechanical** lines are what `adopt` does for you (it adds
 with the stack's defaults and never overwrites a value), the **Manual** lines are printed for
 the engineer. A version with no migration lines needs nothing but a re-run of `adopt`.
 
+## 4.2.6 — fix
+
+- **Records guard lets an installed skill's script run.** A file under `<config dir>/plugins/cache/<marketplace>/<plugin>/<version>/skills/<skill>/scripts/` passes when it is the program or follows a bare `bash`, `sh`, `zsh`, `python3`, `node` or `uv run`, with no flag or env prefix, beside only `cd`, `head`, `tail`, `grep`, `egrep`, `wc`, `sort`, `uniq`, `cut`, `tr`, `jq`, `cat`, `echo`, `true`, `ls` or another such script, and nothing else in the command names the cache.
+- **Still refused.** Reading, copying, writing and deleting in the cache, a `cd` into it, anything of the `sdlc-run` skill, symlinks, wildcards, `..`, other `$` than `$HOME`, backticks, parentheses, `<`, `#`, `&` and backslashes outside quotes.
+- **Mechanical:** none. **Manual:** none.
+
 ## 4.2.5 — fix
 
 - **Records guard judges where a command goes.** A Bash command is refused for the sibling-kit list or the plugin cache only when a word names one of them or resolves to one (`~`, known variables, links; a glob is compared part by part) from the folder that plain `cd`s lead to, or when inline code writes one out. A command too large to check in 3 seconds is refused. Commands on a project's own `.claude` folder and quoted prose that mentions the names pass. This replaces the 4.2.3 rule on `.claude` next to a glob, `$`, `{`, a backtick or `cd`.

@@ -10,7 +10,8 @@ invocation of this plugin's own runner, or of the same runner shipped by a sibli
 path `<config dir>/plugins/cache/<marketplace>/<plugin>/<version>/skills/sdlc-run/runner/sdlc.py`, with no symlink anywhere on it. The
 sibling list and the plugin cache are what that decision rests on, so agents may not write them (Write, Edit, NotebookEdit) nor name them
 in a command: a word is resolved like the shell would from the folder that plain cds lead to. Quoted prose passes, and so does a path that
-is hidden on purpose (in a script, a runtime value). Deny on a match, stay silent otherwise.
+is hidden on purpose (in a script, a runtime value). One exception: a script of an installed skill (not of sdlc-run) may be RUN, as the
+program or right after a bare interpreter (without_skill_scripts). Deny on a match, stay silent otherwise.
 """
 import fnmatch
 import functools
@@ -163,6 +164,59 @@ def protected_word(cmd: str, folder: str, skip: int) -> str:
     return ""
 
 
+# The only shell text a skill script may be run in: plain or quoted words, `$HOME`, `; && || | newline` and `> >> 2>&1`.
+# Anything else (other `$`, backticks, parentheses, `<`, `#`, wildcards, backslashes, `&`) keeps the plain rule.
+HOMEVAR = r"\$(?:HOME(?![\w:\[])|\{HOME\}(?![:\[]))"
+TOKEN = re.compile(rf"""(?P<blank>[ \t]+)|(?P<sep>&&|\|\||\|&?|;|\n)|(?P<redir>[0-9]*>&[0-9]|[0-9]*>>?(?!\|))|(?P<word>(?:'[^']*'|"(?:[^"\\$`!]|\\[^\n]|{HOMEVAR})*"|{HOMEVAR}|[\w@%+=:,./~-])+)""")
+INTERPRETERS = ("bash", "sh", "zsh", "python3", "node")
+# What may stand beside a skill script: none of these can change which program a later word runs.
+BESIDE = ("cd", "head", "tail", "grep", "egrep", "wc", "sort", "uniq", "cut", "tr", "jq", "cat", "echo", "true", "ls")
+
+
+def is_skill_script(word: str) -> bool:
+    """The word is literally an existing file under <config>/plugins/cache/<mkt>/<plugin>/<version>/skills/<skill>/scripts/, never of sdlc-run."""
+    if "'" in word and "$" in word:
+        return False
+    path = os.path.expandvars("".join(shlex.split(word)))
+    if word.startswith("~"):
+        path = os.path.expanduser(path)
+    cache = os.path.join(claude_home(), "plugins", "cache", "")
+    if not path.startswith(cache) or GLOB.search(path) or path != os.path.realpath(path) or not os.path.isfile(path):
+        return False
+    parts = path[len(cache):].split("/")
+    low = [p.casefold() for p in parts]  # macOS opens SDLC-RUN as sdlc-run
+    return len(parts) > 6 and parts[3] == "skills" and parts[5] == "scripts" and "sdlc-run" not in low and low[-1] != "sdlc.py"
+
+
+def without_skill_scripts(cmd: str) -> str:
+    """The command with each skill script that stands where the program stands blanked out, so that running it passes. The
+    command comes back unchanged when it is not wholly of the plain form, holds another program, or still names the cache."""
+    commands, pos = [[]], 0
+    while pos < len(cmd):
+        m = TOKEN.match(cmd, pos)
+        if not m:
+            return cmd
+        pos = m.end()
+        if m["sep"]:
+            commands.append([])
+        elif not m["blank"]:
+            commands[-1].append(m)
+    spans = []
+    for tokens in filter(None, commands):
+        words = [m[0] for m in tokens]
+        n = 1 if words[0] in INTERPRETERS else 0
+        if words[:2] == ["uv", "run"]:
+            n = 3 if words[2:3] == ["python3"] else 2
+        if n < len(words) and tokens[n]["word"] and is_skill_script(words[n]):
+            spans.append(tokens[n].span())
+        elif words[0] not in BESIDE:
+            return cmd
+    rest = cmd
+    for start, end in reversed(spans):
+        rest = rest[:start] + "_skill_script_" + rest[end:]
+    return cmd if "plugins/cache" in rest or KITS in rest else rest
+
+
 def glob_matches(pattern: str, target: str) -> bool:
     """Each component of the pattern against the same component of the target; a pattern at or below the target reaches it, one that stops above it (`/Users/*`) does not."""
     pat, tgt = pattern.split("/"), target.split("/")
@@ -275,7 +329,8 @@ def main() -> None:
             words, parsed = [], False
         exact = parsed and is_exact_runner(cmd, words)
         # only the program of a plain runner call may be in the cache, never its arguments
-        if hit := protected_word(cmd, cwd, 1 + os.path.basename(words[0]).startswith("python") if exact else 0):
+        seen = cmd if inside_protected(cwd) else without_skill_scripts(cmd)
+        if hit := protected_word(seen, cwd, 1 + os.path.basename(words[0]).startswith("python") if exact else 0):
             return deny(f"`{hit[:120]}` {trust}")
         if "SDLC_GATE_CMD" in cmd:  # the owner's approval program is not an agent's to set
             return deny("SDLC_GATE_CMD may not be set: the approval gate is a fixed command.")
