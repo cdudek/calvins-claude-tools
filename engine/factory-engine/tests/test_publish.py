@@ -284,7 +284,7 @@ def test_defect_39_the_release_pr_comes_from_the_integration_branch() -> None:
     sh = Gh(checks=[])
     ship_it(sh)
     pushed = next(c for c in sh.calls if c[:2] == ["git", "push"])
-    assert pushed[3] == "refs/factory/x/integration:refs/heads/integ"
+    assert pushed[3] == f"{SHA}:refs/heads/integ"  # the verified commit, whatever the ref says
     listed = next(c for c in sh.calls if c[:3] == ["gh", "pr", "list"])
     assert listed[listed.index("--head") + 1] == "integ"
     bad, _ = ship_it(Gh(view={"headRefName": "release/x"}))  # a PR from any other branch
@@ -473,7 +473,7 @@ def test_a_blocked_pr_waits_while_a_required_check_has_not_reported_yet() -> Non
 
 # ---- release-pr: a release branch left on origin by a shipped milestone ----
 
-OLD, MERGE, REF = "r" * 40, "m" * 40, "refs/factory/x/integration"
+OLD, MERGE = "r" * 40, "m" * 40
 NFF = "! [rejected] HEAD -> release (non-fast-forward)"
 
 
@@ -505,17 +505,17 @@ def test_a_rejected_push_merges_a_remote_head_that_already_shipped() -> None:
     sh = Rejecting(shipped=True, checks=[{"name": "ci", "bucket": "pass"}])
     out, _ = ship_it(sh)
     assert out["output"]["status"] == "handoff" and out["output"]["verifiedHead"] == MERGE
-    assert sh.pushed == [REF, MERGE]
+    assert sh.pushed == [SHA, MERGE]
     tree = next(c for c in sh.calls if "commit-tree" in c)
-    assert tree[tree.index("commit-tree") + 1] == f"{REF}^{{tree}}"  # the candidate's own tree
-    assert ["-p", REF, "-p", OLD] == tree[tree.index("-p") :][:4]
+    assert tree[tree.index("commit-tree") + 1] == f"{SHA}^{{tree}}"  # the candidate's own tree
+    assert ["-p", SHA, "-p", OLD] == tree[tree.index("-p") :][:4]
 
 
 def test_a_rejected_push_with_unshipped_remote_work_still_refuses() -> None:
     sh = Rejecting(shipped=False)
     out, _ = ship_it(sh)
     assert out["output"]["status"] == "refused" and OLD[:7] in out["output"]["why"]
-    assert sh.pushed == [REF] and not any("commit-tree" in c for c in sh.calls)
+    assert sh.pushed == [SHA] and not any("commit-tree" in c for c in sh.calls)
 
 
 def shipped_repos(tmp_path: Path) -> tuple[Path, Kit]:
@@ -730,7 +730,7 @@ def test_a_revisit_reuses_the_engines_own_merge_head_with_no_push_and_no_refusal
     out, leg = ship_it(sh)
     assert out["output"]["status"] == "handoff" and out["output"]["verifiedHead"] == OLD
     assert leg.recs[-1]["headSha"] == OLD
-    assert sh.pushed == [REF]  # the one rejected try; no merge commit, no second push
+    assert sh.pushed == [SHA]  # the one rejected try; no merge commit, no second push
     assert not any("commit-tree" in c for c in sh.calls)
 
 
@@ -793,3 +793,13 @@ def test_the_engine_never_pushes_to_the_branch_the_pr_merges_into() -> None:
     out, _ = ship_it(sh, shipping={**SHIP, "integration": "main"})
     assert out["output"]["status"] == "refused" and "never pushes" in out["log"]
     assert not [c for c in sh.calls if c[:2] == ["git", "push"]]
+
+
+def test_a_pr_a_person_closed_is_not_opened_again_for_the_same_commit() -> None:
+    first = Gh(listed=(0, ""), create=(0, "https://x/pull/7\n"))
+    _, leg = ship_it(first)
+    assert any(c[:3] == ["gh", "pr", "create"] for c in first.calls)
+    late = Gh(view={"state": "CLOSED"}, listed=(0, ""))
+    out, _ = ship_it(late, leg.recs)
+    assert out["output"]["status"] == "refused" and "CLOSED" in out["output"]["why"]
+    assert not any(c[:3] == ["gh", "pr", "create"] for c in late.calls)

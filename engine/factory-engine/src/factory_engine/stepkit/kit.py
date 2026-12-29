@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -95,7 +96,10 @@ class Kit:
                "driver": self.driver}  # fmt: skip
         self.change.add({**row, "state": "begun"})
         rc, said = do()
-        self.change.add({**row, "state": "ended", "rc": rc, "said": said.strip()[-200:]})
+        # never the output itself: a hook may print a credential, and every builder reads this
+        made = re.search(r"/pull/(\d+)", said)
+        pr = {"pr": made.group(1)} if made else {}
+        self.change.add({**row, "state": "ended", "rc": rc, **pr})
         return rc, said
 
     @classmethod

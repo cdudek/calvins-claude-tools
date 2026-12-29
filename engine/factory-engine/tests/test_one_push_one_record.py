@@ -45,3 +45,10 @@ def test_a_process_that_lost_the_run_writes_no_end(repo: Path) -> None:
 
     with pytest.raises(ledger.Superseded):
         kit(repo, "one").outward("push", "release/x", "abc", do=slept)
+
+
+def test_what_a_command_printed_never_reaches_the_ledger(repo: Path) -> None:
+    said = "remote: hook used key sk-private\nhttps://github.test/o/r/pull/12"
+    assert kit(repo, "one").outward("open PR", "b", do=lambda: (0, said)) == (0, said)
+    rows = ledger.read(repo, SLUG)
+    assert "sk-private" not in str(rows) and rows[-1]["pr"] == "12"
