@@ -58,7 +58,7 @@ These rules hold for every milestone.
   - [x] The function, without any input or output of its own, in a new module next to the receipts.
   - [x] Merging a milestone, the release gate, the release step and the final check ask it. The rule "the change cannot reach it" moves there and exists once.
   - [x] For one version, old and new answers are both worked out and a difference is written to the run's log. The stricter one counts.
-  - [ ] The next version drops the old answers.
+  - [x] The next version drops the old answers.
 - **Proof:** Replayed histories give the same release decisions as before, except the listed cases where the old answer was wrong.
 - **Useful alone:** A release cannot be called proven in one place and unproven in another.
 - **Runs under way:** An old report without the needed details counts as not verified and is checked once more, as since 2.25.33.
@@ -128,6 +128,19 @@ These rules hold for every milestone.
 - **Runs under way:** This is the only milestone that ends support for old records, and it is held back until none are left.
 - **Can go:** Up to 440 lines of resume repairs in the questions module (asking again, narrowing granted rounds, renewing offers, rebuilding what was never built, closing and reopening findings); up to 130 lines in the executor that guess where a retry starts and whether a run is stuck; the scattered hints "reopen at this step".
 
+## Known limits
+
+Found while building the plan. None is started, and each needs a decision of its own.
+
+- **The run record keeps the final checker's full answer:** Whoever can read the repository's Git refs can read it, hidden checks included. Records of older engines keep such words too.
+- **Browser tests run outside the sandbox:** What they start is not held back like a builder's own commands.
+- **Notes of the hidden tests' writer:** What was left out, and why, can reach the text of the release pull request.
+- **After "ship what passes":** The follow-up issue and the note of the waiver can quote the final checker.
+- **The wall around a running builder:** It is drawn when the builder starts. A private folder that another change's run makes later is not behind it.
+- **The owner's replies during a long wait:** They are read between two steps, not in the middle of one.
+- **Runs that stopped before M6:** They do not go on by themselves until they have stopped once more under the new engine.
+- **A local path in a pull request:** A builder can name an absolute path in the command that proves a requirement, and the release pull request shows that command.
+
 ## Order
 
 - **M1 first:** The others use it as their proof.
@@ -138,7 +151,7 @@ These rules hold for every milestone.
 
 ## Risks
 
-- **Riskiest step:** M2 changes who says "proven". That is why both answers run side by side for one version, and the stricter one counts.
+- **Riskiest step:** M2 changes who says "proven". That is why both answers ran side by side for one version, and the stricter one counted.
 - **A hidden difference in old records:** Noticed by the replays and by the logged differences. The answer is a fresh check, which costs one more check and ships nothing wrong.
 - **A run that goes on by itself too often:** M6 allows one automatic start for each changed condition. The same stop after that goes to the owner.
 - **Rejected, a new store for events:** Two stores would have to agree during the move, which is the fault this plan removes.
@@ -173,3 +186,4 @@ Decided on 2026-12-28.
 - 2026-12-29: M5, fourth part, built: a question is one operation on record. All of M5 is written.
 - 2026-12-29: M6 built. The replay covers all 21 runs on the machine, not only the 39 stops of the audit: of 313 stop questions 140 would no longer be asked. Of 30 retries by the owner whose engine is known, 24 followed a new engine, which now goes on without asking.
 - 2026-12-29: M7 begun: `factory old-runs` lists the unfinished runs that need an old reader. It names five. The owner dropped two of them; the other three are paused and go on later. The oldest was started by engine 2.20.12, so the two repairs for engines before 2.12.3 are gone. The rest waits for those three runs, and the old answers of M2 wait for a real build that ran with both.
+- 2026-12-29: The build that ran with both answers was two small changes in a throwaway repository, with real agents. The engine was killed three times right after an agent had answered: a builder, the milestone's checker and the final check. Each answer was used again. Old and new answers agree on every requirement and every hidden check, and the comparison did report a record that was spoiled on purpose. Not covered: a fix round after a finding, a requirement that needed no change, and a real pull request on GitHub. The old answers of M2 are gone.
