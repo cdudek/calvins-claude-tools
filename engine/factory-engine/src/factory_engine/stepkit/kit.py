@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from factory_engine.change import Change, ChangePort
+from factory_engine.ledger import digest
 from factory_engine.node_pin import missing, node_env
 
 if TYPE_CHECKING:
@@ -72,6 +73,7 @@ class Kit:
     shell: Shell = field(default_factory=RealShell)
     now: Callable[[], float] = time.time
     fake_tasks: TasksPort | None = None  # the step tests' scripted task commands
+    driver: str = ""  # the process that drives the run (a digest, never its token)
 
     def tasks(self, doc: dict[str, Any]) -> TasksPort:
         """The task commands of the step's milestone, run in this checkout."""
@@ -84,6 +86,18 @@ class Kit:
         plan = {"change": ins.get("change") or {}, "milestones": ins.get("milestones") or [m]}
         return Tasks.for_run(self.cwd, plan, str(m.get("id") or ""), m)
 
+    def outward(self, what: str, *of: str, do: Callable[[], tuple[int, str]]) -> tuple[int, str]:
+        """One change outside this machine (a push, a pull request) as one operation: its start is
+        in the ledger before it, its end with the result after it. The id is the same after a
+        stop. `do` must be safe to repeat, or its caller looks on GitHub first: a start without an
+        end says only that it may be there. Only the process that drives the run writes the end."""
+        row = {"t": "out", "op": digest(what, *of), "what": what, "of": list(of),
+               "driver": self.driver}  # fmt: skip
+        self.change.add({**row, "state": "begun"})
+        rc, said = do()
+        self.change.add({**row, "state": "ended", "rc": rc, "said": said.strip()[-200:]})
+        return rc, said
+
     @classmethod
     def from_doc(cls, doc: dict[str, Any]) -> Kit:
         cwd = Path.cwd()
@@ -92,7 +106,7 @@ class Kit:
         ).stdout.strip()
         change = doc.get("inputs", {}).get("change")
         port = Change.from_inputs(change, Path(top or cwd)) if change else None
-        return cls(change=port, cwd=cwd)  # type: ignore[arg-type]
+        return cls(change=port, cwd=cwd, driver=str(doc.get("driver") or ""))  # type: ignore[arg-type]
 
 
 def inputs(doc: dict[str, Any]) -> dict[str, Any]:

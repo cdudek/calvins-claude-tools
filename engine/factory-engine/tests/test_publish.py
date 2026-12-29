@@ -347,6 +347,10 @@ def test_a_red_check_on_a_candidate_without_the_base_tip_merges_the_base_first()
     assert unknown["output"]["status"] == "ci-red"
 
 
+def facts(leg: Any) -> list[dict[str, Any]]:
+    return [r for r in leg.recs if r["t"] != "out"]
+
+
 def test_the_pr_is_refused_when_it_is_not_the_candidate_or_not_mergeable() -> None:
     for view in (
         {"headRefOid": "c" * 40},  # not the verified head
@@ -357,7 +361,7 @@ def test_the_pr_is_refused_when_it_is_not_the_candidate_or_not_mergeable() -> No
     ):
         out, leg = ship_it(Gh(view=view, checks=[]))
         assert out["output"]["status"] == "refused", view
-        assert len(leg.recs) == len(full_release_ledger()), view  # nothing recorded
+        assert facts(leg) == full_release_ledger(), view  # nothing recorded but the push itself
 
 
 def test_a_pr_the_owner_already_merged_is_recorded_as_merged() -> None:
@@ -461,7 +465,7 @@ def test_a_blocked_pr_waits_while_a_required_check_has_not_reported_yet() -> Non
     view = {"mergeStateStatus": "BLOCKED", "statusCheckRollup": running}
     out, leg = ship_it(Gh(view=view, checks="no required checks reported on the branch"))
     assert out["output"]["status"] == "waiting"
-    assert len(leg.recs) == len(full_release_ledger())
+    assert facts(leg) == full_release_ledger()
     done = {**view, "statusCheckRollup": [{"name": "changes", "status": "COMPLETED"}]}
     out, _ = ship_it(Gh(view=done, checks="no required checks reported on the branch"))
     assert out["output"]["status"] == "refused"
