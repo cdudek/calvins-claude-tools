@@ -188,10 +188,12 @@ def unshown(
 
 def unrefuted(kit: Kit, previous: Any, cand: str) -> Any:
     """`previous` with what the ledger refutes for this very code as FAIL: a check that was stopped
-    after its rows and before its report left a FAIL that no older pass may replace."""
+    after its rows and before its report left a FAIL that no older pass may replace. When it was the
+    first check there is no `previous`: then the FAILs are all there is."""
     code = kit.change.code_sha(cand, kit.cwd)
-    if not isinstance(previous, dict) or not code:
+    if not code:
         return previous
+    previous = previous if isinstance(previous, dict) else {}
 
     def with_fails(rows: list[Any], last: dict[str, Any], name: Callable[[Any], str]) -> list[Any]:
         bad = {i for i, r in last.items() if r == "FAIL"}

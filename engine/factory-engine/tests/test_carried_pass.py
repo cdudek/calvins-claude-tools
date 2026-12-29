@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine.stepkit import verify
+from factory_engine.stepkit import report, verify
 from tests.test_ship_passing import SHIP, WAIVER, triage
 from tests.test_stepkit import M1, _aged, _final, _previous, doc, good_report
 
@@ -242,6 +242,9 @@ def test_a_fail_whose_report_was_lost_in_a_stop_is_not_replaced_by_an_older_pass
     assert not out.get("skip"), out
     exp = out["output"]["inputs"]["expected"]
     assert exp["recheck"] == ["req-2"] and exp["recheckScenarios"] == ["s1"]
+    # the checker may write the hidden check with its folder and ending: that is its answer too
+    said = answer(exp, dict.fromkeys(("req-1", "req-2", "x/s1.md", "s2"), "PASS"))
+    assert not [p for p in report.check(said, exp).problems if "failed before" in p]
     leg.withheld = {"s1"}  # the owner ships without it
     leg.recs.append({**row, "result": "PASS"})  # and the newest look saw req-2 pass
     assert verify.prepare(ask, k)["skip"] is True
