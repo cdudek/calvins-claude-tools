@@ -11,6 +11,7 @@ each requirement's input hash (the 1.x `integrate` still checks that one).
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Collection
 from typing import Any
 
@@ -289,6 +290,16 @@ def has_pass(recs: Records, ms: str, req: str) -> bool:
     return bool(rows) and rows[-1].get("result") == "PASS"
 
 
+def holds(recs: Records, ms: str, req: str) -> bool:
+    """Does `req` hold without a change? The answer from before `standing` and its own must both
+    say so, for one version; a difference goes to the step's log."""
+    was, now = has_pass(recs, ms, req), standing.already_holds(recs, ms, req)
+    if was and not now.proven:
+        print(f"standing differs: {ms} {req}: proven before, now {now.state} ({now.why})",
+              file=sys.stderr)  # fmt: skip
+    return was and now.proven
+
+
 def nothing_built(recs: Records, m: dict[str, Any]) -> list[str]:
     """The milestone's requirements that nothing was built for (every kept task covering them
     ended `nochange`) and that have no PASS evidence. Whatever the cadence, a requirement with no
@@ -300,8 +311,7 @@ def nothing_built(recs: Records, m: dict[str, Any]) -> list[str]:
             outcome(recs, ms, t["id"]) for t in m.get("tasks", []) if req in t.get("covers", [])
         ]
         kept = [o for o in kept if o in KEPT]
-        holds = has_pass(recs, ms, req) and standing.already_holds(recs, ms, req).proven
-        if kept and set(kept) == {"nochange"} and not holds:
+        if kept and set(kept) == {"nochange"} and not holds(recs, ms, req):
             out.append(req)
     return out
 
@@ -410,7 +420,10 @@ def release_missing(
             missing.append(
                 f"integrity: {m['id']} is not built" + (" and merged" if integration else "")
             )
-        if empty := nothing_built(recs, m):
+        # a pass that was refuted later ships like any other unproven one: the PR names it
+        empty = [r for r in nothing_built(recs, m)
+                 if r not in unproven or not has_pass(recs, m["id"], r)]  # fmt: skip
+        if empty:
             missing.append(f"proof: {m['id']} built nothing for {', '.join(empty)}: {NO_PROOF}")
     last = milestones[-1]["id"] if milestones else None
     if (

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine.stepkit import publish, receipts, standing
+from factory_engine.stepkit import publish, receipts, standing, verify
 from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.standing import (
     HANDED,
@@ -74,6 +74,8 @@ EARLIER = {**PASS, "passedAt": OLD}
         # a report of an engine from before 2.25.25 does not say where a pass was seen
         (candidate([row()], rep(PASS, evaluated=None)), NOT_VERIFIED, True),
         (candidate([row()], rep(evaluated=None)), NOT_VERIFIED, True),
+        (candidate([row()], rep({"id": "req-2", "result": "FAIL"}, evaluated=None)),
+         NOT_VERIFIED, True),
         (candidate([row()], rep(PASS, evaluated=False)), SEEN, True),  # refused: it is no report
     ],
 )
@@ -102,11 +104,12 @@ REOPEN = {"t": "reopen", "M": "M1", "why": "new work"}
         ([HANDOFF, MINE], "", MERGED),
         ([MINE, HANDOFF], "", MERGED),
         ([BY_PR], "", MERGED),
-        ([RELEASE], "", MERGED),
+        ([RELEASE], "", OPEN),  # a partial release leaves milestones out and names none
         ([MINE, REOPEN], "", REOPENED),
+        ([MINE, REOPEN, REOPEN], "", REOPENED),  # one row per task
+        ([MINE, RELEASE], "", MERGED),
         ([MINE, REOPEN, HANDOFF], "", HANDED),
         ([MINE, REOPEN, MINE], "", MERGED),
-        ([REOPEN, RELEASE], "", MERGED),
         ([HANDOFF], "approve the pull request", HELD),
         ([MINE], "approve the pull request", MERGED),  # nothing is left to hold
     ],
@@ -114,10 +117,9 @@ REOPEN = {"t": "reopen", "M": "M1", "why": "new work"}
 def test_where_a_milestone_stands(recs: list[dict[str, Any]], held: str, state: str) -> None:
     now = standing.milestone(recs, "M1", held)
     assert now.state == state and now.why
+    assert receipts.merged(recs, "M1") is (state == MERGED)  # the answer from before agrees
     if state == MERGED:
         assert now.at == SHA
-        # the answer from before agrees, but for a release's merge: it knew only the milestone's own
-        assert receipts.merged(recs, "M1") is (RELEASE not in recs)
 
 
 def test_a_later_fail_takes_back_that_it_holds_without_a_change() -> None:
@@ -128,9 +130,50 @@ def test_a_later_fail_takes_back_that_it_holds_without_a_change() -> None:
     assert receipts.has_pass([*built, *seen, row("FAIL")], "M1", "req-1")
     assert receipts.nothing_built([*built, *seen, row("FAIL")], M1) == ["req-1"]
     assert receipts.nothing_built([*built, *seen, row("FAIL"), row()], M1) == []
+    # the release's final check files its pass under the last milestone: it clears this one too
+    late = row(M="M2", codeSha="0ther")
+    assert receipts.nothing_built([*built, *seen, row("FAIL"), late], M1) == []
+    told = {"t": "evidence", "M": "M1", "req": "req-1", "result": "FAIL", "sha": SHA}
+    assert receipts.nothing_built([*built, *seen, told], M1) == ["req-1"]
     # a builder that could not drive it says nothing against the verifier
     weak = {"t": "evidence", "M": "M1", "req": "req-1", "result": "INCONCLUSIVE", "sha": SHA}
     assert receipts.nothing_built([*built, *seen, weak], M1) == []
+
+
+def test_a_refuted_pass_the_pull_request_names_as_unproven_does_not_stop_the_release() -> None:
+    recs = [*full_release_ledger()]
+    recs = [{**r, "t": "nochange"} if r["t"] == "accepted" else r for r in recs]
+    recs.append(row("FAIL"))
+    ask = (recs, [M1], ["req-1", "req-2"], "c0de", "d1", False)
+    assert any(m.startswith("proof: M1") for m in receipts.release_missing(*ask))
+    assert receipts.release_missing(*ask, unproven=["req-1"]) == []
+
+
+def test_an_older_engines_report_that_leaves_a_hidden_check_out_is_checked_once() -> None:
+    leg = FakeChange(recs=full_release_ledger(), holdout="d1", scenarios=["s1"])
+    waived = {"t": "grant", "kind": "waive", "reqs": ["req-1", "req-2"], "why": "x"}
+    leg.recs.append(waived)
+    sh, old = Gh(checks=GREEN, anc=0), rep({**PASS, "result": "FAIL"}, evaluated=None)
+    out = ship(leg, sh, verified=old, verifyVisits=5)
+    assert out["status"] == "recheck" and "1 hidden check(s)" in out["why"]
+    leg.withheld = {"s1"}
+    assert ship(leg, sh, verified=old, verifyVisits=6)["status"] == "handoff"
+
+
+def test_a_check_that_stopped_after_its_fail_is_not_overruled_by_an_older_pass() -> None:
+    leg = FakeChange(recs=[row(), row("FAIL")])
+    before = rep(PASS, {**PASS, "id": "req-2"})
+    left = verify.unrefuted(kit(leg), before, SHA)["requirements"]
+    assert [r["id"] for r in left] == ["req-2"]
+    leg.recs.append(row())
+    assert verify.unrefuted(kit(leg), before, SHA) is before
+
+
+def test_the_proof_lines_do_not_repeat_a_pass_the_pull_request_calls_unproven() -> None:
+    lines = publish.proof_lines([row()], ["req-1"], "c0de")
+    assert "final check PASS" in lines[0]
+    lines = publish.proof_lines([row()], ["req-1"], "c0de", unproven=["req-1"])
+    assert "final check unproven" in lines[0] and "PASS" not in lines[0]
 
 
 def final(result: str) -> dict[str, Any]:

@@ -147,6 +147,19 @@ def unshown(
     return [i for i in left(rows) if i not in waived], hidden
 
 
+def unrefuted(kit: Kit, previous: Any, cand: str) -> Any:
+    """`previous` without the passes the ledger refutes for this very code: a check that was
+    stopped after its rows and before its report left a FAIL that no older pass may replace."""
+    if not isinstance(previous, dict):
+        return previous
+    code = kit.change.code_sha(cand, kit.cwd)
+    last = {r.get("req"): r.get("result") for r in kit.change.records()
+            if code and r.get("t") == "verify" and r.get("codeSha") == code}  # fmt: skip
+    rows = report.normalized(previous.get("requirements"))
+    kept = [r for r in rows if r.get("result") == "FAIL" or last.get(r.get("id")) != "FAIL"]
+    return previous if len(kept) == len(rows) else {**previous, "requirements": kept}
+
+
 def carry_over(
     previous: Any,
     exp: dict[str, Any],
@@ -623,7 +636,8 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             lambda at: [] if report._same_rev(at, cand) else _diff(kit, "--name-only", at, cand)
         )
         carry = carry_over(
-            inputs(doc).get("previous"), exp, proves, lambda at, row: unreached(since(at), row)
+            unrefuted(kit, inputs(doc).get("previous"), exp["candidate"]), exp, proves,
+            lambda at, row: unreached(since(at), row),
         )
         if light(inputs(doc)):
             code = kit.change.code_sha(exp["candidate"], kit.cwd)

@@ -140,21 +140,23 @@ def requirement(c: Candidate, req: str) -> Standing:
     rows = {r.get("id"): r for r in report.normalized(rep.get("requirements"))} if rep else {}
     if req in rows:
         return shown(c, rows[req], recorded=True)
-    if rep and rep.get("testedRevision") and rep.get("evaluated") is not True and not rows:
-        why = "an older engine took the passes to the ledger only"
+    if rep and rep.get("testedRevision") and rep.get("evaluated") is not True:
+        why = "an older engine took the pass to the ledger only"
         return Standing(NOT_VERIFIED, why, c.code, recorded=True)
     return Standing(SEEN, "the verifier's pass for this code", c.code, recorded=True)
 
 
 def already_holds(recs: Records, ms: str, req: str) -> Standing:
-    """Of a requirement nothing was built for: does the newest word on it, a verifier's or a
-    builder's live proof, say that it passes? A later FAIL of the verifier takes a pass back."""
+    """Of a requirement nothing was built for: does the newest word on it, any verifier's or this
+    milestone's builder's live proof, say that it passes? A later FAIL takes a pass back, and a
+    later pass, also the release's under its own milestone, clears that again."""
     last: dict[str, Any] | None = None
     for r in recs:
-        if r.get("M") != ms or r.get("req") != req or r.get("t") not in ("verify", "evidence"):
+        mine = r.get("t") == "verify" or (r.get("t") == "evidence" and r.get("M") == ms)
+        if not mine or r.get("req") != req:
             continue
         # a builder's visit that could not drive it says nothing against a verifier's pass
-        weak = r["t"] == "evidence" and r.get("result") != "PASS"
+        weak = r["t"] == "evidence" and r.get("result") not in ("PASS", "FAIL")
         if not (weak and last and last["t"] == "verify"):
             last = r
     if last is None:
@@ -170,18 +172,20 @@ def already_holds(recs: Records, ms: str, req: str) -> Standing:
 
 def milestone(recs: Records, ms: str, held: str = "") -> Standing:
     """`held`: what a person must do before it can go on. The rows are read in order: a reopening
-    takes a merge back until it merges again. The release's merge holds every milestone."""
+    takes a merge back until it merges again. The release's own merge row names no milestone, and
+    a partial release leaves some out, so it says nothing about one."""
     now = Standing(OPEN, "it is not merged")
     for r in recs:
-        kind, mine = r.get("t"), r.get("M") == ms
-        whole = r.get("kind") == "release" or r.get("final")
-        if kind == "merged" and (mine or whole):
+        kind = r.get("t")
+        if r.get("M") != ms:
+            continue
+        if kind == "merged":
             at = str(r.get("headSha") or r.get("sha") or r.get("codeSha") or "")
-            now = Standing(MERGED, "the release is merged" if whole else "it is merged", at)
-        elif kind == "handoff" and mine and not whole and now.state != MERGED:
+            now = Standing(MERGED, "it is merged", at)
+        elif kind == "handoff" and not r.get("final") and now.state != MERGED:
             pr = str(r.get("url") or r.get("pr") or "its pull request")
             now = Standing(HANDED, f"{pr} waits for its merge", str(r.get("headSha") or ""))
-        elif kind == "reopen" and mine:
+        elif kind == "reopen":  # one row per task
             why = str(r.get("why") or "a recovery owes it work again")
-            now = Standing(REOPENED if now.state == MERGED else OPEN, why, now.at)
+            now = Standing(REOPENED if now.state in (MERGED, REOPENED) else OPEN, why, now.at)
     return Standing(HELD, held, now.at) if held and now.state != MERGED else now

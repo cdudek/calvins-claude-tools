@@ -269,7 +269,7 @@ def withheld_line(
 
 def proof_lines(
     recs: list[dict[str, Any]], reqs: list[str], code: str,
-    hidden: list[dict[str, Any]] | None = None,
+    hidden: list[dict[str, Any]] | None = None, unproven: Collection[str] = (),
 ) -> list[str]:  # fmt: skip
     """One line per requirement (the builder's evidence, then the final check's row), one per
     hidden check (its id and verdict, never its contents; they come from the verifier's private
@@ -285,10 +285,11 @@ def proof_lines(
     }  # fmt: skip
     out = []
     for req in reqs:
-        b, f = built.get(req), final.get(req)
+        b, f = built.get(req), final.get(req) if req not in unproven else None
         have = f"`{b.get('command')}` {b.get('result')}" if b else "none"
         label = str(f.get("label") or "") if f else ""
-        row = "none" if not f else f"{f.get('result')}" + (f" ({label})" if label else "")
+        none = "unproven" if req in unproven else "none"  # not what an earlier check said
+        row = none if not f else f"{f.get('result')}" + (f" ({label})" if label else "")
         saw = f" saw `{str(f['observed'])[:120]}`" if f and f.get("observed") else ""
         out.append(f"- **{req}:** builder {have}; final check {row}{saw}")
     out += [f"- **hidden test {i}:** {r.get('result')}" for i, r in sorted(kind["hidden"].items())]
@@ -751,6 +752,7 @@ def release_body(
             list(ins.get("requirements") or []),
             code,
             [r for r in kit.change.hidden_results() if str(r.get("check")) not in withheld],
+            {str(u.get("id")) for u in ins.get("unproven") or []},
         )
         + videos
         + [f"- **Hidden checks:** {n}" for n in [ins.get("holdoutNote")] if n]
@@ -839,6 +841,10 @@ def unseen(
               if isinstance(s, dict) and s.get("result") == "PASS"
               and report._sid(s.get("id")) not in withheld}  # fmt: skip
     blind = [i for i, s in looked.items() if not s.proven]
+    if (last := c.report()) and last.get("testedRevision") and last.get("evaluated") is not True:
+        told = {report._sid(s.get("id")) for s in rows if isinstance(s, dict)}
+        blind += [i for i in kit.change.holdout_ids()  # an older engine's report left these out
+                  if report._sid(i) not in told | set(withheld)]  # fmt: skip
     for r in sorted(set(more) ^ {x for x in reqs if x in now}):
         s, was = now[r], "not seen" if r in reqs else "proven"
         print(f"standing differs: {r}: {was} before, now {s.state} ({s.why})", file=sys.stderr)

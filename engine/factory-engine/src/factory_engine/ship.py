@@ -73,7 +73,7 @@ def _public(text: Any, room: int = 320) -> str:
 
 def failing_requirements(store: Store, r: Any) -> dict[str, str]:
     """Each requirement the final check asks for that has no PASS row in the ledger (a FAIL, or
-    never proven), with the finding the follow-up quotes."""
+    never proven) or that the stop names as unproven, with the finding the follow-up quotes."""
     from factory_engine.questions import UNPROVEN
 
     repo = getattr(store, "repo", None)
@@ -90,9 +90,10 @@ def failing_requirements(store: Store, r: Any) -> dict[str, str]:
     found: dict[str, str] = {}
     for req in dict.fromkeys(kept):
         row = rows.get(req)
-        if req in gone or (row and row.get("result") == "PASS"):
+        passed = row and row.get("result") == "PASS"
+        if req in gone or (passed and req not in unproven):
             continue
-        said = _public((row or raw.get(req) or {}).get("observed")) or (
+        said = _public(((not passed and row) or raw.get(req) or {}).get("observed")) or (
             cause if req in unproven else ""
         )
         found[req] = said or FALLBACK
