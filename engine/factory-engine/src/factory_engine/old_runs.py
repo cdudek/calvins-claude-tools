@@ -18,8 +18,8 @@ from factory_engine.schema import DONE
 from factory_engine.store import StoreError
 
 # since which engine a record is written the new way -> the reader or repair older ones need
-# 2.25.54 is the first engine for real builds with all of the plan of 2026-12-28 in it. Raise it when
-# main gets a later version before that plan does: such an engine writes the old forms too.
+# 2.25.54 is the first engine for real builds with all of the plan of 2026-12-28 in it. Raise it
+# when main gets a later version before that plan does: such an engine writes the old forms too.
 READERS = (
     ("2.12.0", "open questions get the offer of a fix round"),
     ("2.22.0", "the commit of a change's delta under its old subject"),
