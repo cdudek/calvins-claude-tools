@@ -7,7 +7,7 @@ import os
 import re
 import secrets
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from factory_engine.config import DEFAULT_ROLES, Role
@@ -36,6 +36,7 @@ class RunContext:
     holdouts: Path | None = None  # this change's folder in the holdout store; None: no holdouts
     record_ref: str | None = None  # where the guard finds the token hash (a git ref)
     off: frozenset[str] = frozenset()  # stations switched off: child flows apply them too
+    longer: float = 0.0  # seconds on top of every step's deadline: the plan's suites need them
     token: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
     base_env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ), repr=False)
 
@@ -55,7 +56,8 @@ class RunContext:
         return Path("/tmp") / f"fab-{hashlib.sha1(self.run_id.encode()).hexdigest()[:8]}"
 
     def role(self, name: str | None) -> Role:
-        return self.roles.get(name or "") or DEFAULT_ROLES.get(name or "", Role())
+        role = self.roles.get(name or "") or DEFAULT_ROLES.get(name or "", Role())
+        return replace(role, deadline=role.deadline + self.longer) if self.longer else role
 
     def find(self, name: str) -> Path | None:
         for d in self.step_dirs:

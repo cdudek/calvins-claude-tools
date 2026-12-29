@@ -402,6 +402,57 @@ def test_a_release_candidate_on_the_integration_tip_has_no_merge_left_to_check(
     assert "integrity" not in gate_run.evaluate(f.gate()).failed
 
 
+# ---- a suite's own time and milestones ----
+
+
+def test_a_suite_runs_as_long_as_the_plan_says(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [{**suite("sleep 3"), "timeout": 1}])  # type: ignore[dict-item]
+    f.commit("b.txt")
+    gate_run.evaluate(f.gate())
+    f.wait_jobs()
+    gate_run.evaluate(f.gate())
+    (row,) = [r for r in f.leg.records() if r["t"] == "checkpoint"]
+    assert row["result"] == "TIMEOUT"
+    # the plan gives it more time: the old TIMEOUT is no answer any more
+    g = f.gate()
+    g.plan["tests"]["suites"][0]["timeout"] = 30
+    assert gate_run.evaluate(g).lines[-1] == "GATE tests PENDING unit"
+    specs = [json.loads(x.read_text()) for x in g.jobs_dir.glob("*/job.json")]
+    assert {x["timeout"] for x in specs} == {1, 30}
+    f.wait_jobs()
+    assert "GATE tests OK unit" in gate_run.evaluate(g).lines
+
+
+def test_a_suite_runs_at_its_milestones_and_every_one_at_the_release(tmp_path: Path) -> None:
+    late = {**suite("true", "slow"), "milestones": ["M2"]}
+    f = Fixture(tmp_path, [suite("true"), late])  # type: ignore[list-item]
+
+    def names() -> list[str]:
+        return [s["name"] for s in gate_run.suites_of(f.gate())]
+
+    assert names() == ["unit"]
+    f.doc["inputs"]["milestone"] = {**M1, "id": "M2"}
+    assert names() == ["unit", "slow"]
+    f.doc["inputs"] |= {"milestone": M1, "release": True}
+    assert names() == ["unit", "slow"]
+
+
+def test_a_step_around_a_long_suite_gets_its_time_too(tmp_path: Path) -> None:
+    from factory_engine.context import RunContext
+    from factory_engine.portset import PortSet
+
+    def deadline(**more: Any) -> tuple[float, float]:
+        ctx = RunContext(repo=tmp_path, run_id="r")
+        plan = {"tests": {"suites": [{"name": "u", "cmd": "true", **more}, suite("true", "v")]}}
+        got = PortSet.real(ctx, plan)
+        agent, script = got.agent.ctx, got.script.ctx  # type: ignore[attr-defined]
+        assert ctx.role("verifier").deadline == 3600  # the caller's own context stays as it was
+        return agent.role("verifier").deadline, script.role(None).deadline
+
+    assert deadline() == deadline(timeout=300) == (3600, 3600)
+    assert deadline(timeout=2700) == (7200, 7200)  # on the candidate and on the base
+
+
 # ---- environment failures never reach a builder (defects 23, 31) ----
 
 NO_MODULE = "echo \"Error: Cannot find module 'left-pad'\"; exit 1"

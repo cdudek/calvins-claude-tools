@@ -19,6 +19,8 @@ KINDS = ("claude", "codex")
 PARALLEL = 3  # builder visits at a time, per milestone
 # The only roles whose retry may resume their own session (D7). Everything else starts fresh.
 BUILDER_ROLES = frozenset({"builder"})
+# the longest a plan's suite may ask for: what a step gives one shell command (`kit.TIMEOUT`)
+MAX_SUITE_TIMEOUT = 3600
 _ROLE_KEYS = {"kind", "model", "effort", "fast", "idleTimeout", "deadline", "lowModel", "maxTurns",
               "maxParallel"}  # fmt: skip
 

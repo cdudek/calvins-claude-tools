@@ -21,6 +21,7 @@ from typing import Any
 
 from factory_engine import holdouts, release_type, risk, spec_patch
 from factory_engine.config import (
+    MAX_SUITE_TIMEOUT,
     PARALLEL,
     Role,
     known_red_errors,
@@ -833,8 +834,9 @@ def _id_errs(plan: dict[str, Any]) -> list[str]:
 # ---- plan-level keys ----
 
 
-def _tests_errs(tests: Any) -> list[str]:
-    """`tests`: no command may switch parallelism off (the project isolates its own suites)."""
+def _tests_errs(tests: Any, milestones: list[str]) -> list[str]:
+    """`tests`: no command may switch parallelism off (the project isolates its own suites); a suite
+    may name its time limit and the milestones it runs at."""
     if not isinstance(tests, dict):
         return ["tests must be an object with related, unit, triggers and suites"]
     errs = [
@@ -863,6 +865,16 @@ def _tests_errs(tests: Any) -> list[str]:
                 errs.append(f"{w} needs paths: a non-empty list of globs")
             if key == "suites" and "lock" in e and not isinstance(e["lock"], bool):
                 errs.append(f"{w} lock must be true or false")
+            if key == "suites" and "timeout" in e and not _whole(
+                e["timeout"], 60, MAX_SUITE_TIMEOUT
+            ):
+                errs.append(f"{w} timeout must be whole seconds from 60 to {MAX_SUITE_TIMEOUT}")
+            if key == "suites" and "milestones" in e:
+                at = e["milestones"]
+                if not (_strs(at) and at):
+                    errs.append(f"{w} milestones must be a non-empty list of milestone ids")
+                elif unknown := [x for x in at if x not in milestones]:
+                    errs.append(f"{w} milestones: not in this plan: {', '.join(unknown)}")
             cmds += [(f"{w}.{k}", e[k]) for k in ("run", "cmd") if _filled(e.get(k))]
     return errs + [
         f"{w} switches parallelism off ({SERIAL.search(c).group(0)}): remove the flag, the project isolates its own suites"  # type: ignore[union-attr]
@@ -1025,7 +1037,7 @@ def _keys_errs(plan: dict[str, Any]) -> list[str]:
             errs.append("integration must be a branch name different from base")
     errs += release_type.errors(plan)
     if "tests" in plan:
-        errs += _tests_errs(plan["tests"])
+        errs += _tests_errs(plan["tests"], [m["id"] for m in plan["milestones"]])
     if "allowTestEdits" in plan:
         errs.append("move allowTestEdits into the task that edits them")
     errs += [

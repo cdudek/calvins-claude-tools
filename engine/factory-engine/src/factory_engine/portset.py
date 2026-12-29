@@ -16,7 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from factory_engine import holdouts, ledger, leftovers, repos
+from factory_engine import gate_run, holdouts, ledger, leftovers, repos
 from factory_engine.agents.port import AgentRouter, plan
 from factory_engine.agents.scripts import CommandPort, argv_for
 from factory_engine.change import Change
@@ -100,6 +100,7 @@ class PortSet:
         a native step can start child runs (a milestone per plan milestone, the release). `agent`
         replaces every agent, native steps' and children's too (the dry walk's scripted one)."""
         override = agent
+        ctx = replace(ctx, longer=max(ctx.longer, gate_run.longer(plan or {})))
         agent = agent or AgentRouter(ctx)
         env = NativeEnv(ctx=ctx, agent=agent, plan=plan or {}, shell=RealShell())
         if defs is not None:  # a child builds its own router: its logs go to its own run folder
