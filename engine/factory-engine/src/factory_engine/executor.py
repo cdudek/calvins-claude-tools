@@ -813,6 +813,13 @@ class Executor:
                 }  # what prepare derived, for run and eval
 
         session, iteration = resume_at
+        # stopped between an answer and its judging: the answer is judged, not asked for again
+        recall = getattr(port, "recall", None) if iteration and kind == "prompt" else None
+        answered = recall(call("run", name, iteration)) if recall else None
+        if answered and _schema_error(sd.output, answered.output):
+            answered = None
+        # a native step does that iteration again, and finds the answers of its agents
+        iteration -= bool(answered) or bool(iteration and kind == "native")
         feedback: str | None = None
 
         def saved(it: int) -> None:  # after every agent call: a crash resumes inside the visit
@@ -827,7 +834,8 @@ class Executor:
         while True:
             iteration += 1
             if not skip_run:
-                res = port.run(call("run", name, iteration, session=session, feedback=feedback))
+                ask = call("run", name, iteration, session=session, feedback=feedback)
+                res, answered = answered or port.run(ask), None
                 v.absorb(res)
                 session = res.session or session
                 if res.unavailable:  # no correction or retry reaches an agent that cannot run

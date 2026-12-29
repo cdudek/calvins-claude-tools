@@ -1,7 +1,5 @@
 """A build that was stopped after any one of its writes ends as the undisturbed one. The whole sweep
-is `python -m tests.interruptions`; here run the stops that once ended differently, or still do: a
-gap that stays open names the milestone of `changes/2026-12-28-factory-one-place-for-each-fact`
-that closes it."""
+is `python -m tests.interruptions`; here run the stops that once ended differently."""
 
 from __future__ import annotations
 
@@ -24,18 +22,12 @@ LEDGER = "git update-ref refs/factory/rate-limit/ledger"
 RUN = "git update-ref refs/factory/rate-limit/run"
 
 
-def gap(why: str) -> pytest.MarkDecorator:
-    # only a wrong end counts: a stop the tool could not find or restore is an error
-    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=why)
-
-
 # (the write, which of its kind, counted from 1 or from the end)
 STOPS = [
     pytest.param("git commit", 1, id="a plan is committed, not yet GO"),
     pytest.param("tracker create", 1, id="the run's issue is made"),
     pytest.param("tracker add_label", 1, id="GO made one of two issues"),
-    pytest.param("answer of holdout-writer holdouts", 1, id="the test writer answered",
-                 marks=gap("M5: an answer is an operation")),
+    pytest.param("answer of holdout-writer holdouts", 1, id="the test writer answered"),
     pytest.param("git update-ref refs/factory/rate-limit/M1/run", -1, id="the writer is done, the "
                  "build goes on"),
     pytest.param("git merge", 1, id="a task is merged"),

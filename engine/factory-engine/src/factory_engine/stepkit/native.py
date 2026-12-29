@@ -213,6 +213,7 @@ def _agent_call(
         role=role,
         cwd=str(cwd) if cwd else None,
         schema=call.schema,
+        since=call.since,
     )
 
 
