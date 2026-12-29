@@ -68,9 +68,9 @@ These rules hold for every milestone.
 
 - **Result:** Issue state, `factory status` and the list of current runs are drawn from the function of M2. A reopened milestone shows as open. A release waiting for the owner's merge, a merged one and a held one look different.
 - **Tasks:**
-  - [ ] One view from facts to board state, with one writer.
-  - [ ] An issue the engine creates carries a fixed marker. Before it creates one, it looks for that marker, so a stop in between makes no second issue.
-  - [ ] A failed read of runs or issues is shown as "unknown", never as "none" or "done".
+  - [x] One view from facts to board state, with one writer.
+  - [x] An issue the engine creates carries a fixed marker. Before it creates one, it looks for that marker, so a stop in between makes no second issue.
+  - [x] A failed read of runs or issues is shown as "unknown", never as "none" or "done".
 - **Proof:** The merge-then-reopen history shows "open" in both the gate and the board. A stop right after creating an issue leaves one issue.
 - **Useful alone:** The board can be trusted without opening the terminal.
 - **Runs under way:** The board corrects itself on the next look. Issues without a marker are matched by the number the run already holds.
@@ -166,3 +166,4 @@ Decided on 2026-12-28.
 - 2026-12-29: M1 is on `main`, with the repairs its tool led to (2.25.36 to 2.25.39).
 - 2026-12-29: M4 built, straight to `main`. The owner's replies are read as before, between the steps of the whole run. Reading them in the middle of a milestone stays open: no milestone ever did, so waiting inside the step loses nothing.
 - 2026-12-29: M2 built, for the release branch. Old and new answers were compared on the records of 18 real runs: "merged" and the gates never differ. They differ where the old answer was wrong: a pass that a later look refuted (13 answers about work that needed no change), and a pass the last final check did not see (9 of 54 answers about reports). The old answers go once a real build has run with both.
+- 2026-12-29: M3 built, for the release branch. Four of the five gaps that M1 left are closed.
