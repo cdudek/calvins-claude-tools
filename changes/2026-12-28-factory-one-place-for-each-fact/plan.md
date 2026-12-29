@@ -139,6 +139,7 @@ Found while building the plan. None is started, and each needs a decision of its
 - **The wall around a running builder:** It is drawn when the builder starts. A private folder that another change's run makes later is not behind it.
 - **The owner's replies during a long wait:** They are read between two steps, not in the middle of one.
 - **Runs that stopped before M6:** They do not go on by themselves until they have stopped once more under the new engine.
+- **A hidden test that code ran:** On the light path its saved pass still counts when the final checker saw the same test fail later on the same code.
 - **A local path in a pull request:** A builder can name an absolute path in the command that proves a requirement, and the release pull request shows that command.
 
 ## Order
@@ -187,3 +188,4 @@ Decided on 2026-12-28.
 - 2026-12-29: M6 built. The replay covers all 21 runs on the machine, not only the 39 stops of the audit: of 313 stop questions 140 would no longer be asked. Of 30 retries by the owner whose engine is known, 24 followed a new engine, which now goes on without asking.
 - 2026-12-29: M7 begun: `factory old-runs` lists the unfinished runs that need an old reader. It names five. The owner dropped two of them; the other three are paused and go on later. The oldest was started by engine 2.20.12, so the two repairs for engines before 2.12.3 are gone. The rest waits for those three runs, and the old answers of M2 wait for a real build that ran with both.
 - 2026-12-29: The build that ran with both answers was two small changes in a throwaway repository, with real agents. The engine was killed three times right after an agent had answered: a builder, the milestone's checker and the final check. Each answer was used again. Old and new answers agree on every requirement and every hidden check, and the comparison did report a record that was spoiled on purpose. Not covered: a fix round after a finding, a requirement that needed no change, and a real pull request on GitHub. The old answers of M2 are gone.
+- 2026-12-29: The trial also showed that a builder's correct quote of a requirement was refused, only because the number in front was missing. Each refusal cost a builder's visit. Since 2.25.56 the number and the marks behind it are ignored, and the sentence itself must still match completely. That version also keeps a FAIL of the final check whose report was lost in a stop. It went straight to `main`; this branch has both as 2.25.57.

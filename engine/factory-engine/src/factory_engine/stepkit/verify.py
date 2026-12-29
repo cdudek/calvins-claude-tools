@@ -8,7 +8,7 @@ appends the `verify` records itself, so `integrate` and the receipts read the sa
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -112,12 +112,21 @@ def checks_prove(
     )
 
 
+def looks(kit: Kit, code: str) -> dict[str, Any]:
+    """Requirement -> what the newest look at this very code said."""
+    return {str(r["req"]): r.get("result") for r in kit.change.records()
+            if r.get("t") == "verify" and r.get("codeSha") == code and r.get("req")
+            and r["req"] not in ("*report*", "security")}  # fmt: skip
+
+
 def unrefuted(kit: Kit, previous: Any, cand: str) -> Any:
     """`previous` with what the ledger refutes for this very code as FAIL: a check that was stopped
-    after its rows and before its report left a FAIL that no older pass may replace."""
+    after its rows and before its report left a FAIL that no older pass may replace. When it was the
+    first check there is no `previous`: then the FAILs are all there is."""
     code = kit.change.code_sha(cand, kit.cwd)
-    if not isinstance(previous, dict) or not code:
+    if not code:
         return previous
+    previous = previous if isinstance(previous, dict) else {}
 
     def with_fails(rows: list[Any], last: dict[str, Any], name: Callable[[Any], str]) -> list[Any]:
         bad = {i for i, r in last.items() if r == "FAIL"}
@@ -128,15 +137,14 @@ def unrefuted(kit: Kit, previous: Any, cand: str) -> Any:
             *({"id": i, "result": "FAIL"} for i in sorted(bad - had)),
         ]  # fmt: skip
 
-    reqs = {str(r["req"]): r.get("result") for r in kit.change.records()
-            if r.get("t") == "verify" and r.get("codeSha") == code and r.get("req")
-            and r["req"] not in ("*report*", "security")}  # fmt: skip
     withheld = kit.change.withheld_checks()
     hidden = {str(r.get("check")): r.get("result") for r in kit.change.hidden_results()
               if r.get("codeSha") == code and str(r.get("check")) not in withheld}  # fmt: skip
     return {
         **previous,
-        "requirements": with_fails(report.normalized(previous.get("requirements")), reqs, str),
+        "requirements": with_fails(
+            report.normalized(previous.get("requirements")), looks(kit, code), str
+        ),
         "scenarios": with_fails(previous.get("scenarios") or [], hidden, report._sid),
     }
 
@@ -773,7 +781,9 @@ def _evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         rows = [own_words(r, ins) for r in report.normalized(rep.get("requirements"))]
         rep = {**rep, "requirements": with_carried(rows, exp)}
     if isinstance(rep, dict) and gate.proved:  # a requirement the gate proves needs no model row
-        rows = proven(rep.get("requirements"), exp, gate, exp["candidate"])
+        last = looks(kit, str(kit.change.code_sha(exp["candidate"], kit.cwd)))
+        bad = [r for r, said in last.items() if said == "FAIL"]
+        rows = proven(rep.get("requirements"), exp, gate, exp["candidate"], bad)
         rep = {**rep, "requirements": rows}
         clash = contradictions(rows, gate, exp["candidate"])
     if isinstance(rep, dict):  # the light path's code-run tests, or what an earlier visit saw
@@ -946,13 +956,17 @@ def proof_reasons(kit: Kit, rows: dict[str, dict[str, Any]], exp: dict[str, Any]
     }
 
 
-def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> list[dict[str, Any]]:
+def proven(
+    rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str,
+    refuted: Collection[str] = (),
+) -> list[dict[str, Any]]:  # fmt: skip
     """The report's rows with the gate-proved requirements the model could not verify (UNVERIFIED
     or no row) replaced by the check's own PASS. A FAIL the model observed stays: the check
     passing does not erase it, the contradiction goes to a builder as a bug, so its `gap` label
-    is dropped (a FAIL without a label is a bug, in the outcome and in the 1.x evidence file)."""
+    is dropped (a FAIL without a label is a bug, in the outcome and in the 1.x evidence file). So
+    does one an earlier look at this code saw (`refuted`) and nobody looked at since."""
     rows = [r for r in rows or [] if isinstance(r, dict)]
-    failed = {r.get("id") for r in rows if r.get("result") == "FAIL"}
+    failed = {r.get("id") for r in rows if r.get("result") == "FAIL"} | set(refuted)
     keep = [
         {k: x for k, x in r.items() if k != "label"} if r.get("id") in gate.proved else r
         for r in rows
