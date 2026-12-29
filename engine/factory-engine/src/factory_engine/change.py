@@ -117,10 +117,11 @@ class Change:
         )
 
     def hidden_text(self) -> list[str]:
-        """Every hidden file, to keep its words from a builder."""
+        """Every hidden file with its name, to keep its words from a builder."""
         store = self._store()
         files = sorted(p for p in store.rglob("*") if p.is_file()) if store.is_dir() else []
-        return [p.read_text(errors="replace") for p in files]
+        return [f"`{p.relative_to(store)}` `{p.name}` `{p.stem}`\n{p.read_text(errors='replace')}"
+                for p in files]  # fmt: skip
 
     def spec_text(self) -> str:
         """The approved requirements, which a builder has too."""

@@ -53,7 +53,8 @@ def test_an_owner_granted_round_is_told_about_the_failing_requirements_files() -
     item = {"id": "item-1", "review": "verify", "reason": f"verify: major {PAGE}:8 broken"}
     grant = {"t": "grant", "kind": "fix-round", "M": "M1", "rounds": 4, "items": [item]}
     change = SimpleNamespace(
-        records=lambda: [grant], withheld_checks=dict, code_sha=lambda *_: None
+        records=lambda: [grant], withheld_checks=dict, code_sha=lambda *_: None,
+        hidden_text=list, spec_text=str,
     )
     kit = SimpleNamespace(change=change, cwd=Path("/r"))
     ins = {"milestone": RELEASE[0], "verify": "bug", "verifyOut": OUT, "rounds": 4}

@@ -527,13 +527,12 @@ def test_a_fail_the_verifier_observed_stands_against_a_passing_check(tmp_path: P
         r["candidate"] = head
     rep["requirements"][1].update(result="FAIL", observed="the CI runs on push")
     rep["requirements"][1]["instances"] = ["src/app/(app)/x.tsx:3 runs on push"]
-    change = FakeChange(code="c0de")
-    change.secret = ["a hidden scenario of something else"]
-    k = Kit(change=change, cwd=root, shell=RealShell())
+    k = Kit(change=FakeChange(code="c0de"), cwd=root, shell=RealShell())
     out = verify.evaluate(doc(rep, expected=exp), k)
     assert out["outcome"] == "bug", out  # never `passed`: the check does not erase the FAIL
     first = out["log"].splitlines()[0]
-    assert first.startswith("req-2: the check that proves it passed") and "runs on push" in first
+    assert first.startswith("req-2: the check that proves it passed")
+    assert "runs on push" not in out["log"]  # the checker's words: they can quote a hidden check
     # the milestone's fix round reads this log: the failing files, so it is granted them
     assert out["log"].splitlines()[-1] == "(the fix touches src/app/(app)/x.tsx)"
 
@@ -729,13 +728,13 @@ def test_a_failing_report_charges_one_gap_attempt_and_a_wide_fail_has_its_own_ro
 ) -> None:
     exp = request()
     rep = good_report(exp)
-    rep["requirements"][0].update(result="FAIL", label="gap", instances=["a", "b"])
+    rep["requirements"][0].update(result="FAIL", label="gap", instances=["a.ts:1 x", "b"])
     leg = FakeChange(code="c0de")
     out = verify.evaluate(doc(rep, expected=exp), kit(leg, tmp=tmp_path))
     assert out["outcome"] == "gap" and "gap round 1" in out["log"]
     first = next(r for r in leg.recs if r.get("req") == "req-1")
     assert (
-        first["result"] == "FAIL" and first["label"] == "gap" and first["instances"] == ["a", "b"]
+        first["result"] == "FAIL" and first["label"] == "gap" and first["instances"] == ["a.ts:1"]
     )
     assert [r for r in leg.recs if r["t"] == "attempt"][0]["kind"] == "gap"
     assert next(r for r in leg.recs if r.get("req") == "*report*")["result"] == "PASS"

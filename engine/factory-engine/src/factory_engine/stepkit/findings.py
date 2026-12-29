@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -230,10 +231,11 @@ FIX_TOUCHES = re.compile(r"\(the fix touches ((?:[^()]|\([^()]*\))*)\)")
 _INSTANCE = re.compile(r"\s*([^\s:]+\.\w+):\d")
 
 
-def touched_line(rep: Any) -> str:
+def touched_line(rep: Any, named: Callable[[str], bool] = lambda p: True) -> str:
     """`(the fix touches a, b)`: the paths a failed verify names, in its blocking findings and in
     the instances of its failing requirements. Paths only, so a builder may read it (the
-    messages may quote a hidden scenario); the fix round is granted these files."""
+    messages may quote a hidden scenario), and only those that may be `named`; the fix round is
+    granted these files."""
     if not isinstance(rep, dict):
         return ""
     paths = [p for f in findings_of(rep) or [] if is_blocking(f) for p in finding_files(f)]
@@ -243,7 +245,7 @@ def touched_line(rep: Any) -> str:
             paths += [m[1] for m in found if m]
     paths = [
         p for p in dict.fromkeys(paths)
-        if p != "-" and not re.search(r"[\s,*?]", p) and not p.endswith("/")
+        if p != "-" and not re.search(r"[\s,*?]", p) and not p.endswith("/") and named(p)
     ]  # fmt: skip
     return f"(the fix touches {', '.join(paths)})" if paths else ""
 

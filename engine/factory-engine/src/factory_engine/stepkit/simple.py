@@ -439,13 +439,14 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         sections = {n: ins.get(n + "Log") or "" for n in code}
         held_by = [c for c in covered if granted and c.get("review") in (*RECHECKED, *ASKED)]
         touched, summary = "", ""
+        named = verify.may_name(kit) if kit and kit.change else (lambda p: True)
         if "verify" in sections:  # never the verifier's own log: it can quote a holdout
-            touched = touched_line(ins.get("verifyOut"))
+            touched = touched_line(ins.get("verifyOut"), named)
             said = [verify_feedback(kit, milestone_of(doc)), touched]
             sections["verify"] = summary = "\n".join(x for x in said if x)
         if unproven and granted and (ids := [i for i in unproven_why(ins)[0] if i not in gone]):
             code.append("verify")
-            touched = touched_line(ins.get("verifyOut"))
+            touched = touched_line(ins.get("verifyOut"), named)
             what = (
                 f"final verify: nothing proves requirement(s) {', '.join(ids)} on this candidate. "
                 "Add the test that shows the behaviour they describe, and fix what it finds."
@@ -475,8 +476,7 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         todo = round_todo(ins, code, sections, held_by)
         # the builder works from the items, not the log: granted findings need not name every
         # failing requirement's files, so those get their own item
-        owes = summary if unproven else touched
-        if owes and not any(owes in t["text"] for t in todo):
+        if summary and not any(summary in t["text"] for t in todo):
             todo.append(itemreport.item("verify", summary))
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
                               "code": bool(code), "todo": todo,

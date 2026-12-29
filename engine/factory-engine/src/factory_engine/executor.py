@@ -544,7 +544,6 @@ class Executor:
                 r.rejections[sid] = r.rejections.get(sid, 0) + 1
             r.data[sid] = {
                 "log": v.log,
-                "why": v.why,  # the engine's own words, without the agent's
                 "output": v.output,
                 "commits": v.commits or [],
                 "turns": v.turns,
