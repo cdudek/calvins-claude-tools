@@ -225,3 +225,23 @@ def test_an_unreadable_diff_shows_nothing(tmp_path: Path) -> None:
     prev["testedRevision"] = "9" * 40  # a commit git no longer has
     out = verify.prepare(doc(milestones=[M1], scope="final", previous=prev), k)
     assert len(out["output"]["inputs"]["expected"]["again"]) == 2
+
+
+def test_a_fail_whose_report_was_lost_in_a_stop_is_not_replaced_by_an_older_pass(
+    tmp_path: Path,
+) -> None:
+    """Stopped between its rows and its report: the next visit still gets the report before it."""
+    k, leg, prev = *_final(tmp_path, OK)[:2], seen_before()
+    _aged(k.cwd, prev, "README.md")  # nothing of the product changed: every pass is carried
+    ask = doc(milestones=[M1], scope="final", previous=prev)
+    assert verify.prepare(ask, k)["skip"] is True
+    row = {"t": "verify", "M": "M1", "req": "req-2", "codeSha": leg.code, "result": "FAIL"}
+    leg.recs.append(row)
+    leg.hidden.append({"check": "s1", "codeSha": leg.code, "result": "FAIL"})
+    out = verify.prepare(ask, k)
+    assert not out.get("skip"), out
+    exp = out["output"]["inputs"]["expected"]
+    assert exp["recheck"] == ["req-2"] and exp["recheckScenarios"] == ["s1"]
+    leg.withheld = {"s1"}  # the owner ships without it
+    leg.recs.append({**row, "result": "PASS"})  # and the newest look saw req-2 pass
+    assert verify.prepare(ask, k)["skip"] is True
