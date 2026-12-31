@@ -1,9 +1,6 @@
 """gate-suites and gate-receipt (A1-1), over `gate_run`.
 
-gate-suites first runs the project's own checks (format, types, structure) on a milestone, so what
-a merge or a repair broke is said in minutes; they still run where they always did, in `verify`, and
-only a failure counts here. The repair is the one `verify` asks for (`native._fix_round`). Then it
-runs integrity, the rule test and the plan's suites on the candidate and the base
+gate-suites runs integrity, the rule test and the plan's suites on the candidate and the base
 (detached jobs, checkpointed by input) and waits for them inside the step: a resume finds a job by
 its input and goes on waiting. It returns `pending` with a job id and a deadline only when nothing
 is left to wait for and still no verdict (A1-10), and `environment` when a suite failed for the
@@ -19,30 +16,14 @@ record.
 
 from __future__ import annotations
 
-import sys
-import time
-from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 from factory_engine import gate_run
-from factory_engine.plancheck import setup_command
-from factory_engine.stepkit import checks, receipts, told, verify
+from factory_engine.stepkit import receipts
 from factory_engine.stepkit.adr import adr_problems
-from factory_engine.stepkit.kit import (
-    Kit,
-    RealShell,
-    inputs,
-    milestone_of,
-    result,
-    write_evidence,
-)  # fmt: skip
+from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 
 JOB_WINDOW = 960.0  # one detached suite has a 900 s limit, or the plan's own
-CHEAP_RED = 2  # a code of its own: gate-receipt takes a suites result only when it is 0 or 1
-LOOK = 1200.0  # seconds for all commands of the early look; the step itself has 3600
-EARLY = "early look; the review checks again"
-FULL = 30_000  # characters of the checks' whole output a repair gets to read
 PENDING = 3  # the gate's code while a detached run is live
 
 
@@ -52,53 +33,9 @@ def window(g: gate_run.Gate) -> float:
     return max([JOB_WINDOW, *(t + 60.0 for t in limits)])
 
 
-class LookShell(RealShell):
-    """The commands of the early look share `LOOK` seconds, so it never costs the step its own."""
-
-    def __init__(self) -> None:
-        self.until = time.monotonic() + LOOK
-
-    def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
-        left = max(0.1, self.until - time.monotonic())
-        self.limit = left if argv[0] == "bash" else None  # git still has to tidy up
-        return super().run(argv, cwd)
-
-
-def early_look(doc: dict[str, Any], kit: Kit, g: gate_run.Gate) -> tuple[bool, str]:
-    """The project's checks before any suite: (they are red, the words for the log). It only ends
-    the step sooner and proves nothing: `verify` runs them again on the exact commit. A look that
-    could not run stops nothing. The whole output of red checks goes into a file."""
-    leg = dict(inputs(doc).get("change") or {})
-    head = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip()
-    shell = LookShell()
-    try:
-        out = checks.run_checks(
-            replace(kit, shell=shell), head, str(leg.get("approved") or ""),
-            setup_command(g.plan) or "", verify.known_red_of(kit, leg), early=True,
-        )  # fmt: skip
-        # what the time cut off is no failure of a check, and on both sides no known one either
-        late = time.monotonic() > shell.until
-        if not (out.ok or out.env or late):
-            file = checks.output_file(g.slug, g.mid)
-            write_evidence(kit.cwd, file, f"{head}\n{out.tails(FULL)}\n")
-            return True, f"{told.CHECKS_FAILED} {out.tails()}\n({EARLY})"
-        why = "no time left" if late else "" if out.ok else out.tails()
-    except Exception as e:  # whatever it is, today's step would have gone on
-        out, why = None, f"{type(e).__name__}: {e}"
-    if why:  # its words stay out of the result: they would be read as the suites' own failure
-        print(f"early look: {why}", file=sys.stderr)
-        return False, f"GATE checks NOT RUN: the setup, a tool or the time was missing; {EARLY}"
-    return False, f"GATE checks OK: {EARLY}" if out and out.commands else ""
-
-
 def suites_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     m = milestone_of(doc)
     g = gate_run.Gate.from_doc(doc, kit)
-    sha = g.code(g.top)
-    red, look = (False, "") if g.release else early_look(doc, kit, g)
-    if red:
-        out = {"code": CHEAP_RED, "failed": ["checks"], "pending": False, "environment": False}
-        return result(output={**out, "sha": sha}, log=look)
     r = gate_run.settle(g)
     sha = g.code(g.top)
     out = {
@@ -109,7 +46,7 @@ def suites_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "sha": sha,
     }
     job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + window(g)}
-    log = "\n".join([*([look] if look else []), *r.lines[-40:]])
+    log = "\n".join(r.lines[-40:])
     live = r.pending and not set(r.failed) - {"tests"}  # no job outlives a non-suite failure
     return result(output=out, log=log, pending=job if live else None, items=r.items or None)
 

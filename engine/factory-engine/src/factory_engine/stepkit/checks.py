@@ -16,7 +16,6 @@ out with `checks: []` and a `checks_reason`.
 
 from __future__ import annotations
 
-import contextlib
 import re
 import shutil
 import tempfile
@@ -234,11 +233,6 @@ def _touches(paths: list[str], folder: str) -> bool:
     return any(p == folder or p.startswith(f"{folder}/") for p in paths)
 
 
-def output_file(slug: str, ms: Any) -> str:
-    """Where the suites step leaves the whole output of red checks, for the repair to read."""
-    return f"changes/{slug}/evidence/{ms}/checks-output.txt"
-
-
 def named(c: dict[str, Any]) -> str:
     """One configured check: its command and its folder (two folders may share a command)."""
     return f"{c['command']} (in {c['dir']})" if c.get("dir") else str(c["command"])
@@ -279,13 +273,11 @@ def _passed_before(
 
 def run_checks(
     kit: Kit, candidate: str, base: str = "", setup: str = "",
-    known: list[dict[str, str]] | None = None, early: bool = False,
+    known: list[dict[str, str]] | None = None,
 ) -> Outcome:
     """The repo's checks, then the data rule pack: a broken data rule fails the candidate here.
-    `known`: the checks red on the base on purpose (`known_red`; default the repo's own list).
-    `early`: only a look before the suites. It takes no pass on record and no heavy turn."""
-    known = known_red(kit.cwd) if known is None else known
-    out = _run_checks(kit, candidate, base, setup, known, early)
+    `known`: the checks red on the base on purpose (`known_red`; default the repo's own list)."""
+    out = _run_checks(kit, candidate, base, setup, known_red(kit.cwd) if known is None else known)
     changed = None
     if base:
         rc, names = kit.shell.run(["git", "diff", "--name-only", f"{base}...{candidate}"], kit.cwd)
@@ -328,7 +320,7 @@ def _verdict(out: Outcome, cmd: str, on_base: str | None) -> str:
 
 def _run_checks(
     kit: Kit, candidate: str, base: str = "", setup: str = "",
-    known: list[dict[str, str]] | None = None, early: bool = False,
+    known: list[dict[str, str]] | None = None,
 ) -> Outcome:
     checks = configured(kit.cwd)
     changed: list[str] | None = None  # None: the diff is unknown, which counts as touching code
@@ -361,7 +353,7 @@ def _run_checks(
     out.commands = [str(c["command"]) for c in checks]
     if changed is not None and all(c.get("when") for c in checks):  # nothing covers the rest
         out.uncovered = [p for p in code if not any(_touches([p], str(c["when"])) for c in checks)]
-    if not early and (cached := _passed_before(kit, candidate, checks, setup, known or [])):
+    if cached := _passed_before(kit, candidate, checks, setup, known or []):
         out.known_red = cached[1]
         out.transcript = f"cached: these checks already passed on this code ({cached[0]})"
         out.proved = [
@@ -370,8 +362,7 @@ def _run_checks(
         return out
     from factory_engine.gate_run import heavy_slot  # lazy: gate_run imports the plan checker
 
-    # a look that waited for the turn could wait for a parent that holds it, for ever
-    with contextlib.nullcontext() if early else heavy_slot(kit.cwd, "the repo's checks"):
+    with heavy_slot(kit.cwd, "the repo's checks"):
         return _in_fresh_tree(kit, candidate, base, setup, known, checks, out, own, slug)
 
 

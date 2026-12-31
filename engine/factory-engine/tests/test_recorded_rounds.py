@@ -3,14 +3,14 @@ do not run, their results and minutes are given. It shows which jobs the gate st
 long the checks take. No run of the new gate was measured.
 
 Recorded: for each round its outcome, and for each job its suite, side, minutes and result; which
-round had the same code as the one before, which one followed a resume, which ones had red cheap
-checks.
+round had the same code as the one before, which one followed a resume, which ones had red checks of the project
+after green suites.
 
 Assumed:
 - a job the record does not hold passes, in the usual (mean) time of its suite; a repeat it does
   not hold ends as the run before it did;
-- the cheap checks take their longest recorded time at each visit of the suites step, and the setup
-  works. On record they ran after green suites only; that time is in neither number;
+- the setup works. The project's own checks run after green suites, as before; that time is in
+  neither number;
 - the base never moves;
 - the repairs are the same ones in the same order. This makes the time after a best case: a suite
   that is held back can hide a failure, which would come up a round later. The test counts those;
@@ -28,13 +28,12 @@ from typing import Any
 import pytest
 
 from factory_engine import gate_run
-from factory_engine.stepkit import checks, gate
+from factory_engine.stepkit import gate
 from tests.test_gate_run import Fixture, git
 
 ROUNDS = json.loads((Path(__file__).parent / "fixtures" / "recorded_rounds.json").read_text())[
     "rounds"
 ]
-CHEAP = 8.3  # minutes of the project's own checks with their setup: the longest one on record
 LAST = 19
 SLEPT = 180.0  # one job "ran" 194 minutes under a limit of 15: its Mac slept
 SUITES = ("sound", "parts-a", "parts-b", "screens", "journeys-a", "journeys-b")
@@ -57,13 +56,6 @@ class Replay:
         self.later: dict[int, list[str]] = {}  # red on record, not started here
         monkeypatch.setattr(gate_run, "launch_job", self.launch)
         monkeypatch.setattr(gate_run, "run_setup", lambda *a: True)
-        monkeypatch.setattr(gate.checks, "run_checks", self.cheap)
-
-    def cheap(self, *a: Any, **kw: Any) -> checks.Outcome:
-        self.minutes[self.round["round"]] += CHEAP
-        if self.round.get("cheapChecks") == "fail":
-            return checks.Outcome(ok=False, ran=True, failed=[("cheap", 1, "error: types")])
-        return checks.Outcome(ran=True)
 
     def launch(self, jobdir: Path, cmd: str, cwd: Path, heavy: Any, **kw: Any) -> bool:
         suite, side = heavy["suite"].split()
@@ -98,7 +90,7 @@ class Replay:
         return str(gate.suites_eval(out, self.f.kit)["outcome"])
 
 
-def test_the_recorded_rounds_cost_a_third_less_and_only_the_last_one_passes(
+def test_the_recorded_rounds_cost_a_quarter_less_and_only_the_last_one_passes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(gate_run, "LOOKS", (0.0, 0.0))
@@ -116,9 +108,8 @@ def test_the_recorded_rounds_cost_a_third_less_and_only_the_last_one_passes(
     was = {r["round"]: r["outcome"] for r in ROUNDS}
     greener = [n for n, o in came.items() if o == "passed" and was[n] != "passed"]
     assert not greener
-    assert round(before / 60, 1) == 22.3 and after < before * 0.7
+    assert round(before / 60, 1) == 22.3 and after < before * 0.75
     assert replay.ran[6] == [("screens", "candidate")]  # it failed before: nothing else starts
-    assert not replay.ran[12] and not replay.ran[18]  # the cheap checks were red
 
     # the last repair: every suite runs on this very commit, nothing is held back, and only then
     # the gate gives its receipt
@@ -130,4 +121,4 @@ def test_the_recorded_rounds_cost_a_third_less_and_only_the_last_one_passes(
     assert gate.receipt_run({**f.doc, "inputs": ins}, f.kit)["output"]["code"] == 0
     assert len([r for r in f.leg.records() if r["t"] == "gate"]) == 1
     with capsys.disabled():
-        print(f"  the last round, not on record: {replay.minutes[LAST] - CHEAP:.0f} min")
+        print(f"  the last round, not on record: {replay.minutes[LAST]:.0f} min")

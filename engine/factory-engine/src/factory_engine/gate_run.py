@@ -22,7 +22,6 @@ import fcntl
 import json
 import os
 import re
-import shlex
 import shutil
 import signal
 import subprocess
@@ -46,7 +45,7 @@ from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, milestone_of
 from factory_engine.stepkit.receipts import merged
 from factory_engine.stepkit.receipts import outcome as task_outcome
-from factory_engine.tasks import NO_PROJECT, env_failure, milestone_scope, no_project, repin
+from factory_engine.tasks import NO_PROJECT, env_failure, milestone_scope, repin
 from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline; `suites[].timeout` names another
@@ -582,7 +581,8 @@ def revision(g: Gate) -> str:
 
 
 def baseline_path(g: Gate) -> Path:
-    return g.root / ".worktrees" / task_name(g, "baseline")
+    # not `baseline`: an older engine's folder has no `ready_note`; it is not used and not touched
+    return g.root / ".worktrees" / task_name(g, "baseline-2")
 
 
 def run_setup(g: Gate, wt: Path) -> bool:
@@ -593,31 +593,6 @@ def run_setup(g: Gate, wt: Path) -> bool:
         return True
     with heavy_slot(g.top, "setup"):
         return run_shell(setup, wt, TEST_TIMEOUT, job_env(wt))[0] == 0
-
-
-# commands that do nothing at all without the project file, and run nothing else before they say so
-INSTALLS = ("npm ci", "npm i", "npm install", "pnpm i", "pnpm install", "yarn install",
-            "bun install", "cargo fetch", "go mod download")  # fmt: skip
-
-
-def nothing_to_set_up(g: Gate, wt: Path) -> bool:
-    """After a failed setup: it failed only because the base has no project yet. Known for sure
-    when it is one command, or a chain of `&&`, that begins with a plain install, and this first
-    command alone says so: then nothing after it ran."""
-    lex = shlex.shlex(setup_command(g.plan) or "", posix=False, punctuation_chars=True)
-    lex.whitespace_split, lex.commenters = True, ""
-    try:
-        words = list(lex)
-    except ValueError:  # an open quote
-        return False
-    odd = [w for w in words if w != "&&" and (set(w) <= set(lex.punctuation_chars) or "`" in w)]
-    first = " ".join(words[: words.index("&&")] if "&&" in words else words)
-    plain = any(f"{first} ".startswith(f"{x} ") for x in INSTALLS)
-    if not plain or odd or "\n" in str(setup_command(g.plan)):
-        return False
-    with heavy_slot(g.top, "setup"):
-        rc, late, text = run_shell(first, wt, TEST_TIMEOUT, job_env(wt))
-    return rc != 0 and not late and not by_signal(rc) and no_project(text, wt)
 
 
 def commit_of(g: Gate, target: str) -> str:
@@ -641,8 +616,8 @@ def is_ready(g: Gate, wt: Path, commit: str) -> bool:
 def ensure_baseline(g: Gate, target: str, again: bool = False) -> tuple[Path, str | None]:
     """(path, None) of the detached baseline worktree at the target with `setup` run (kept when it
     exists: a detached run may still be using it), else (path, why it failed). One whose setup
-    failed or was cut off is no base: the setup runs again before anything is compared with it.
-    `again`: run it also when it went through before."""
+    failed or was cut off is no base, and no setup runs twice in one folder: it is made afresh.
+    `again`: make it afresh also when its setup went through."""
     path, setup, commit = baseline_path(g), setup_command(g.plan), commit_of(g, target)
     if not commit:
         return path, f"the base {target} is no commit here"
@@ -659,15 +634,14 @@ def ensure_baseline(g: Gate, target: str, again: bool = False) -> tuple[Path, st
                 return path, why
             if not again and is_ready(g, path, commit):
                 return path, None
-            # an interrupted run left it at an older target; a job in there ends as `stale`
-            if _out(path, "rev-parse", "HEAD") != commit and not leftovers.drop(g.top, path):
-                return path, f"the baseline worktree {path} is at another base and stays there"
-        if not path.exists():
-            code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), commit)
-            if code:
-                return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
-        ready_note(g, path).unlink(missing_ok=True)  # only a setup that went through brings it back
-        if not run_setup(g, path) and not nothing_to_set_up(g, path):
+            # an interrupted run left it, or it is at an older target; a job in there ends `stale`
+            ready_note(g, path).unlink(missing_ok=True)
+            if not leftovers.drop(g.top, path):
+                return path, f"the baseline worktree {path} is not ready and cannot be removed"
+        code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), commit)
+        if code:
+            return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
+        if not run_setup(g, path):
             return path, f"setup `{g.plan.get('setup')}` failed in the baseline worktree {path}"
         if _out(path, "rev-parse", "HEAD") != commit:
             return path, f"the baseline worktree {path} moved to another commit during its setup"

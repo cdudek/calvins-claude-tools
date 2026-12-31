@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from factory_engine import gate_run
+from factory_engine.stepkit import gate
 from tests.test_gate_run import Fixture, git, suite
 
 OLD = "echo 'FAILED t.py::old - boom'"
@@ -79,37 +80,64 @@ def test_a_base_whose_setup_was_cut_off_is_set_up_again(tmp_path: Path) -> None:
     assert (tmp_path / "setups").read_text() == "x\n"
 
 
-NPM = "test -e package.json || { echo 'ENOENT: open package.json'; exit 1; }"
-
-
 @pytest.fixture
-def npm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def npm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An installer without a network: what it says and returns is in `npm.sh`."""
     (tmp_path / "bin").mkdir()
     tool = tmp_path / "bin/npm"
-    tool.write_text(f"#!/bin/sh\n{NPM}\n")
+    tool.write_text(f"#!/bin/sh\n. {tmp_path}/npm.sh\n")
     tool.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tool.parent}:{os.environ['PATH']}")
+    return tmp_path / "npm.sh"
 
 
-@pytest.mark.parametrize("setup", ["npm ci", "npm ci --x 'a b' && touch made"])
-def test_a_base_with_no_project_yet_has_nothing_to_set_up(
-    tmp_path: Path, npm: None, setup: str
-) -> None:
-    f = candidate(tmp_path, NPM, setup=setup)
-    assert gate_run.settle(f.gate()).lines == ["GATE tests PRE-EXISTING s0"]
+GONE = "npm error ENOENT: no such file or directory, open '{}package.json'"
 
 
-@pytest.mark.parametrize("setup", [
-    "npm ci; exit 42", "npm ci || exit 42", "npm ci & exit 42", "npm ci\nexit 42",
-    "npm ci $(npm ci; exit 42)", "npm ci `exit 42`", "npm exec -- sh setup.sh", "npm cinema", "sh setup.sh", f"{NPM}", "npm ci 'open",
+@pytest.mark.parametrize(("setup", "says"), [
+    # the project is there; a dependency's own manifest is missing
+    ("npm ci --prefix service", f'echo "{GONE.format("/x/service/node_modules/dep/")}"; exit 254'),
+    # cut off the first time; only a second call would speak of a missing project
+    ("npm ci", f'[ -e "$0.ran" ] || {{ touch "$0.ran"; exit 143; }}; echo "{GONE.format("")}"; exit 1'),
+    # no project at all: the older engine refused that too
+    ("npm ci", f'echo "{GONE.format("")}"; exit 254'),
 ])  # fmt: skip
-def test_a_setup_that_may_have_failed_for_another_reason_too_is_no_base(
-    tmp_path: Path, npm: None, setup: str
+def test_a_failed_install_never_makes_a_base(
+    tmp_path: Path, npm: Path, setup: str, says: str
 ) -> None:
-    f = candidate(tmp_path, NPM, setup=setup)
-    (f.repo / "setup.sh").write_text("npm ci\necho fatal; exit 42\n")
-    res = gate_run.settle(f.gate())
-    assert res.code == 1 and "failed in the baseline worktree" in res.lines[0]
+    npm.write_text(says)
+    red = f"echo \"{GONE.format('')}\"; {OLD}; exit 1"
+    f = Fixture(tmp_path, [suite(red, "s0"), suite(red, "s1")], setup=setup,
+                files={"service/package.json": "{}"})  # fmt: skip
+    f.commit("b.txt")
+    out = gate.suites_run(f.doc, f.kit)
+    assert out["output"]["code"] == 1 and "PRE-EXISTING" not in out["log"]
+    assert "failed in the baseline worktree" in out["log"]
+    doc = {**f.doc, "inputs": {**f.doc["inputs"], "suites": out["output"]}}
+    assert gate.receipt_run(doc, f.kit)["output"]["code"] != 0
+    assert not [r for r in f.leg.records() if r["t"] == "gate" or r.get("side") == "base"]
+
+
+def test_a_base_an_older_engine_made_is_left_alone(tmp_path: Path) -> None:
+    """Its setup cannot run twice in one folder, and the folder is locked: it is still in use."""
+    f = candidate(tmp_path, f"test -d prepared; {OLD}; exit 1", setup="mkdir prepared")
+    old = f.repo / ".worktrees/x-M1-baseline"
+    git(f.repo, "worktree", "add", "-q", "--detach", str(old), f.target)
+    git(f.repo, "worktree", "lock", str(old))
+    (old / "prepared").mkdir()
+    (old / "prepared/in-use").write_text("x")
+    for _ in range(2):
+        assert gate_run.settle(f.gate()).lines == ["GATE tests PRE-EXISTING s0"]
+    assert (old / "prepared/in-use").read_text() == "x"
+
+
+def test_a_setup_never_runs_twice_in_one_folder(tmp_path: Path) -> None:
+    f = candidate(tmp_path, "true", setup="mkdir prepared")
+    g = f.gate()
+    path, why = gate_run.ensure_baseline(g, f.target)
+    assert why is None and gate_run.retry_setup(g, "s0", "base", "c", f.target)
+    gate_run.ready_note(g, path).unlink()  # as after a stop in the setup
+    assert gate_run.ensure_baseline(g, f.target) == (path, None)
 
 
 def test_a_setup_retry_that_is_cut_off_leaves_no_ready_base(
