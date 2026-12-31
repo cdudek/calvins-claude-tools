@@ -30,7 +30,6 @@ from factory_engine.plancheck import setup_command
 from factory_engine.stepkit import checks, receipts, told, verify
 from factory_engine.stepkit.adr import adr_problems
 from factory_engine.stepkit.kit import (
-    TIMEOUT,
     Kit,
     RealShell,
     inputs,
@@ -61,7 +60,7 @@ class LookShell(RealShell):
 
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
         left = max(0.1, self.until - time.monotonic())
-        self.limit = left if argv[0] == "bash" else TIMEOUT  # git still has to tidy up
+        self.limit = left if argv[0] == "bash" else None  # git still has to tidy up
         return super().run(argv, cwd)
 
 
