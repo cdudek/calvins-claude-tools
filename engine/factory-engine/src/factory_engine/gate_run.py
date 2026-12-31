@@ -60,6 +60,20 @@ ENV_FAIL = re.compile(
 )
 
 
+# the runner did not know a script or an option, said at the start of a line: no test's own words
+NOT_KNOWN = re.compile(
+    r"^(?:[\w./@-]+: |npm (?:ERR!|error) |\[?ERR\w*\]?:? )*(?:unknown (?:option|argument|flag)"
+    r"|unrecogni[sz]ed (?:option|argument)|no such option|missing script|ERR_PNPM_NO_SCRIPT)",
+    re.I | re.M,
+)
+
+
+def broke_off(rc: int, text: str) -> bool:
+    """A red run that says nothing to compare: a signal ended it (a shell around it adds 128), or
+    it did not start. `text` is its whole output."""
+    return rc < 0 or 128 < rc < 160 or bool(NOT_KNOWN.search(text))
+
+
 def suite_timeout(suite: Any) -> int:
     v = suite.get("timeout") if isinstance(suite, dict) else None
     return v if type(v) is int and v > 0 else TEST_TIMEOUT
@@ -778,7 +792,7 @@ def checkpoint(
     rec = {
         "t": "checkpoint", "suite": name, "side": side, "codeSha": code, "inputHash": inputs,
         "nonce": nonce, "result": result, "ids": ids,
-        "partial": result == "FAIL" and compare.partial(text),
+        "partial": result == "FAIL" and (compare.partial(text) or broke_off(res["rc"], text)),
         "errs": compare.error_lines(text, wt) if result == "FAIL" else [],
         "tail": "\n".join(text.splitlines()[-40:])[-6000:], **({"env": True} if env else {}),
     }  # fmt: skip
@@ -795,7 +809,7 @@ def judge(cand: dict[str, Any], base: dict[str, Any]) -> tuple[str, str]:
     if base["result"] == "PASS":
         return "fail", ""
     if cand.get("partial") or base.get("partial"):
-        return "inconclusive", "the output is a partial failure list (a fail-fast run)"
+        return "inconclusive", "a run broke off or stopped at its first failure, or never started"
     if any(k.startswith(("goname:", "heading:")) for k in cand["ids"]):
         return "inconclusive", "a test failure came with no location or message"
     if NO_PROJECT.search(cand.get("tail", "")) and NO_PROJECT.search(base.get("tail", "")):
