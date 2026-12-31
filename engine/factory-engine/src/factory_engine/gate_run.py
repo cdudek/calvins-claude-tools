@@ -390,6 +390,24 @@ def launch_job(
         claim.close()
 
 
+def only_the_commit(cwd: Path, slug: str) -> None:
+    """Before a suite runs in a candidate's checkout the engine made: what stands there beside the
+    commit goes, as before a verifier (`verify.clean_checkout`), so the result is of the commit.
+    What the project's own setup and suites left stays: later suites may need it. Any other
+    checkout is left as it is. The step does it, never the detached job: that one may get its turn
+    hours after a stop, while somebody repairs by hand."""
+    from factory_engine.cleanup import _setup_left  # late: both import this module's callers
+    from factory_engine.stepkit.verify import foreign_checkout
+
+    kit = Kit(change=None, cwd=cwd)  # type: ignore[arg-type]
+    if foreign_checkout(kit, slug):
+        return
+    made = leftovers.generated(leftovers.main_checkout(cwd)) | _setup_left(cwd)
+    keep = [x for n in ("changes", ".factory", *sorted(made)) for x in ("-e", f"/{n}")]
+    _git(cwd, "restore", "--staged", "--worktree", "--source=HEAD", "--", ".", ":(exclude)changes")
+    _git(cwd, "clean", "-fdq", *keep)
+
+
 def job_main(jobdir: Path) -> int:
     """The detached worker: holds the `live` lock it inherited, takes the heavy lock when the job
     is heavy, checks the checkout is still at the code the job was started for (else the result is
@@ -762,13 +780,20 @@ def settle(g: Gate) -> GateResult:
         wait_jobs(g.live, engine)
 
 
+def in_use(g: Gate, wt: Path) -> bool:
+    """A detached run works in this checkout, or waits for its turn to."""
+    jobs = [j for j in g.jobs_dir.glob("*/") if job_state(j)[0] in ("queued", "running")]
+    return any(json.loads((j / "job.json").read_text())["cwd"] == str(wt) for j in jobs)
+
+
 def checkpoint(
     g: Gate, name: str, cmd: str, side: str, wt: Path, heavy: bool = True,
     timeout: int = TEST_TIMEOUT,
 ) -> dict[str, Any] | None:  # fmt: skip
     """The ledger checkpoint of `cmd` on this side at this code SHA: read it, else start the
     detached run (once; a lost one again) and return None while it runs."""
-    code = g.code(wt)
+    head = _out(wt, "rev-parse", "HEAD")  # once: the key and the job are of the same commit
+    code = g.kit.change.code_sha(head, wt) if head else None
     if code is None:
         return None
     recs = g.records()
@@ -784,11 +809,13 @@ def checkpoint(
     if state_ == "lost" and died_twice(jobdir):
         return {"env": True, "died": True, "result": "FAIL", "tail": DIED_TWICE}
     if state_ in ("none", "lost"):
+        if side == "candidate" and not in_use(g, wt):
+            only_the_commit(wt, g.slug)
         g.live.add(jobdir)
         launch_job(
             jobdir, cmd, wt,
             {"repo": str(g.top), "suite": f"{name} {side}"} if heavy else None,
-            sha=_out(wt, "rev-parse", "HEAD"),
+            sha=head,
             timing={"dir": str(g.state_dir), "change": g.slug, "M": g.mid,
                     "digest": jobdir.name, "name": name, "step": g.step},
             timeout=timeout,
