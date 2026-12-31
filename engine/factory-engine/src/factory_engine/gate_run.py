@@ -638,17 +638,18 @@ def is_ready(g: Gate, wt: Path, commit: str) -> bool:
     )  # fmt: skip
 
 
-def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
+def ensure_baseline(g: Gate, target: str, again: bool = False) -> tuple[Path, str | None]:
     """(path, None) of the detached baseline worktree at the target with `setup` run (kept when it
     exists: a detached run may still be using it), else (path, why it failed). One whose setup
-    failed or was cut off is no base: the setup runs again before anything is compared with it."""
+    failed or was cut off is no base: the setup runs again before anything is compared with it.
+    `again`: run it also when it went through before."""
     path, setup, commit = baseline_path(g), setup_command(g.plan), commit_of(g, target)
     if not commit:
         return path, f"the base {target} is no commit here"
     if path.exists():
         if why := leftovers.why_no_git(path):
             return path, why
-        if is_ready(g, path, commit):
+        if not again and is_ready(g, path, commit):
             return path, None
     # the turn first: a stop in the wait must not leave a baseline without its setup. The folder
     # and its commit are looked at again under it: they can change while this waits
@@ -656,7 +657,7 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
         if path.exists():
             if why := leftovers.why_no_git(path):
                 return path, why
-            if is_ready(g, path, commit):
+            if not again and is_ready(g, path, commit):
                 return path, None
             # an interrupted run left it at an older target; a job in there ends as `stale`
             if _out(path, "rev-parse", "HEAD") != commit and not leftovers.drop(g.top, path):
@@ -1008,10 +1009,7 @@ def retry_setup(g: Gate, name: str, side: str, code: str | None, target: str) ->
     if side == "candidate":
         run_setup(g, g.top)
         return True
-    bw = baseline_path(g)
-    if bw.exists() and not leftovers.why_no_git(bw):
-        ready_note(g, bw).unlink(missing_ok=True)
-    return ensure_baseline(g, target)[1] is None
+    return ensure_baseline(g, target, again=True)[1] is None
 
 
 def suites_of(g: Gate) -> list[dict[str, Any]]:
