@@ -21,7 +21,7 @@ def test_the_gate_writes_the_step_that_launched_a_job_into_its_timing_line(
     f.doc["step"] = "gate"  # the stdin document of a script step names its flow step
     g = f.gate()
     assert g.step == "gate"
-    assert gate_run.checkpoint(g, "unit", "true", "candidate", f.repo) is None  # launched
+    assert gate_run.checkpoint(g, "unit", "true", "candidate", f.repo, f.target) is None  # launched
     timings = g.state_dir / "timings.jsonl"
     assert wait_for(lambda: timings.exists())
     assert json.loads(timings.read_text().splitlines()[0])["step"] == "gate"
