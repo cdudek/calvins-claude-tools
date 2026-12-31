@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import board, ledger, repos
+from factory_engine.progress import suites_said
 from factory_engine.questions import ANSWERED, OPEN, STOP, short
 from factory_engine.record import RunRecord
 from factory_engine.store import GitRefStore, StoreError
@@ -115,6 +116,11 @@ def line(
     project: str, run_id: str, rec: RunRecord, now: float, resume: str = "", beyond: str = ""
 ) -> str:
     text = _line(project, run_id, rec, now, beyond)
+    if rec.status != "done":
+        if held := suites_said(rec, "not run"):
+            text += f" · not run: {', '.join(held)}"
+        if again := suites_said(rec, "passed (repeated"):
+            text += f" · repeated: {', '.join(again)}"
     if resume:
         text = f"{text} · interrupted · {resume}"
     return f"{text} · off: {','.join(rec.off)}" if rec.off else text
@@ -186,6 +192,7 @@ def status_json(repo: Path, runs: list[tuple[str, RunRecord]], now: float) -> di
             **({"resume": resume} if resume else {}),
             **({"standing": more} if more else {}),
             "step": rec.current, "visit": rec.visits.get(rec.current or "", 0), "off": rec.off,
+            **({"checks": said} if (said := suites_said(rec)) else {}),
             "question": q and {k: q[k] for k in ("id", "text", "digest", "options")},
         }  # fmt: skip
         board[

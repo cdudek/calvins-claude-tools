@@ -16,6 +16,8 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
+from factory_engine import turn
+
 _SPEC = re.compile(r"^([\^~])?v?(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?$")
 # (the manager's root variable, its default under HOME, its versions folder, bin inside a version)
 _MANAGERS = (
@@ -89,8 +91,9 @@ def _bin(spec: str, env: Mapping[str, str]) -> Path | None:
 
 
 def node_env(env: Mapping[str, str], cwd: Path) -> dict[str, str]:
-    """`env` with the pinned Node's bin first on PATH; unchanged without a usable pin."""
-    out = dict(env)
+    """`env` with the pinned Node's bin first on PATH (unchanged without a usable pin), and the
+    mark of the heavy turn this thread holds."""
+    out = dict(env) | turn.env()
     pin = pinned(cwd)
     if pin and (bin_dir := _bin(pin[0], env)):
         path = out.get("PATH", os.defpath).split(os.pathsep)

@@ -1,5 +1,6 @@
 """`factory heavy [--wait SECONDS] -- <command>`: run one heavy command (a repo's full check) under
-the machine-wide lock every suite of the engine takes, so two never run at the same time.
+the machine-wide lock every suite of the engine takes, so two never run at the same time. Inside a
+command that has the turn already it just runs.
 
 A builder's shell call ends after some minutes, so the wait has a limit: exit 75 and `HEAVY BUSY`
 say the command did not run. That fails nothing: code runs the repo's checks on the milestone before
@@ -9,12 +10,14 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+from factory_engine import turn
 from factory_engine.gate_run import Busy, heavy_lock, heavy_slot
 
 BUSY = 75  # EX_TEMPFAIL
@@ -43,7 +46,8 @@ def run(args: argparse.Namespace) -> int:
         return subprocess.run(["bash", "-c", line]).returncode
     try:
         with heavy_slot(Path.cwd(), line[:80], within=args.wait):
-            return subprocess.run(["bash", "-c", line]).returncode
+            env = {**os.environ, **turn.env()}
+            return subprocess.run(["bash", "-c", line], env=env).returncode
     except Busy as e:
         print(f"HEAVY BUSY: not run, {e} has the machine. Go on: code runs the repo's checks "
               "on the milestone before it ships", file=sys.stderr)  # fmt: skip

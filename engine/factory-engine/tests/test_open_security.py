@@ -28,7 +28,7 @@ def test_the_gate_receipt_accepts_an_open_security_item_and_still_refuses_no_rev
 ) -> None:
     monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
-    monkeypatch.setattr(gate_run, "record_gate", lambda g: {})
+    monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: {})
     suites = {"sha": "c0de", "code": 0, "pending": False}
     open_item = kit(FakeChange(recs=[FAIL]), plan_shell())
     out = gate.receipt_run(doc(milestone=RISKY, milestones=[RISKY], suites=suites), open_item)[
@@ -79,7 +79,7 @@ def test_a_skipped_security_re_review_stands_on_the_last_verdict_and_never_on_no
 ) -> None:
     monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
-    monkeypatch.setattr(gate_run, "record_gate", lambda g: {})
+    monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: {})
     suites = {"sha": "c0de", "code": 0, "pending": False}
     old_pass = {**PASS, "codeSha": "0ld"}  # a pass on code before the fix round
     skipped = {"securityOutcome": "skipped"}

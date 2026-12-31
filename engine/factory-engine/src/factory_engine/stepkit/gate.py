@@ -1,10 +1,12 @@
 """gate-suites and gate-receipt (A1-1), over `gate_run`.
 
-gate-suites runs integrity, the rule test and the plan's suites on the candidate and the base
-(detached jobs, checkpointed by input) and waits for them inside the step: a resume finds a job by
-its input and goes on waiting. It returns `pending` with a job id and a deadline only when nothing
-is left to wait for and still no verdict (A1-10), and `environment` when a suite failed for the
-environment twice (a missing tool is not a builder's to fix, 23/31).
+gate-suites first runs the project's own checks (format, types, structure: `checks:`), so what a
+merge of the base or a repair broke is said in minutes, not after hours of suites. Then it runs
+integrity, the rule test and the plan's suites on the candidate and the base (detached jobs,
+checkpointed by input) and waits for them inside the step: a resume finds a job by its input and
+goes on waiting. It returns `pending` with a job id and a deadline only when nothing is left to
+wait for and still no verdict (A1-10), and `environment` when a suite failed for the environment
+twice (a missing tool is not a builder's to fix, 23/31).
 The security review is not part of the suites: at the release, gate-receipt needs its PASS on the
 same SHA (a milestone's gate does not: security runs once, on the release candidate).
 
@@ -19,11 +21,13 @@ from __future__ import annotations
 from typing import Any
 
 from factory_engine import gate_run
-from factory_engine.stepkit import receipts
+from factory_engine.plancheck import setup_command
+from factory_engine.stepkit import receipts, told, verify
 from factory_engine.stepkit.adr import adr_problems
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 
 JOB_WINDOW = 960.0  # one detached suite has a 900 s limit, or the plan's own
+CHECKS = "the project's checks"
 PENDING = 3  # the gate's code while a detached run is live
 
 
@@ -33,9 +37,32 @@ def window(g: gate_run.Gate) -> float:
     return max([JOB_WINDOW, *(t + 60.0 for t in limits)])
 
 
+def cheap_first(doc: dict[str, Any], kit: Kit, g: gate_run.Gate) -> dict[str, Any] | None:
+    """The step's answer when the project's own checks fail on this candidate: no suite starts.
+    None when they pass, or when the repo names none (the verifier's step judges that)."""
+    ins = inputs(doc)
+    if ins.get("release"):
+        ins["scope"] = "final"  # there a change of documentation alone skips them
+    rc, head = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
+    # a flow frozen by an older engine does not hand it over: the approved plan has it
+    setup = str(ins["setup"] or "") if "setup" in ins else setup_command(g.plan)
+    head = head.strip() if rc == 0 else "HEAD"
+    out = verify.repo_checks(ins, kit, head, setup)
+    if out.ok:
+        if out.ran and out.status == "pass":
+            kit.change.add(verify.checks_record(out, kit, milestone_of(doc)["id"], head, setup))
+        return None
+    states = {CHECKS: "failed", **{str(s["name"]): "not run" for s in gate_run.suites_of(g)}}
+    said = {"code": 1, "failed": ["checks"], "pending": False, "environment": out.env,
+            "sha": g.code(g.top), "checks": states}  # fmt: skip
+    return result(output=said, log=f"{told.CHECKS_FAILED} {out.tails()}")
+
+
 def suites_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     m = milestone_of(doc)
     g = gate_run.Gate.from_doc(doc, kit)
+    if stopped := cheap_first(doc, kit, g):
+        return stopped
     r = gate_run.settle(g)
     sha = g.code(g.top)
     out = {
@@ -44,6 +71,7 @@ def suites_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "pending": r.pending,
         "environment": r.environment,
         "sha": sha,
+        "checks": r.checks,
     }
     job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + window(g)}
     log = "\n".join(r.lines[-40:])
@@ -109,7 +137,7 @@ def receipt_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             output={"code": None, "problems": moved, "reopenAt": "suites"}, log="; ".join(moved)
         )
     if r.code == 0:
-        gate_run.record_gate(g)
+        gate_run.record_gate(g, r.checks)
     # a suite still running is a poll of its job, not a repeat visit the loop guard counts
     m, sha = milestone_of(doc), g.code(g.top)
     job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + window(g)}

@@ -154,7 +154,7 @@ def test_gate_receipt_fails_without_the_adr_and_never_asks_the_gate(
 ) -> None:
     asked: list[str] = []
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
-    monkeypatch.setattr(gate_run, "record_gate", lambda g: asked.append("gate") or {})
+    monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: asked.append("gate") or {})
     suites = {"sha": "c0de", "code": 0, "pending": False}
     leg = FakeChange()
     shell = ShowShell({CHANGE["planPath"]: PLAN})

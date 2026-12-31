@@ -81,7 +81,7 @@ def test_incident_verify_runs_every_check_and_keeps_a_tail_per_failing_check(
     both = out.tails()
     assert f"$ {A} (exit 1)" in both and "a-broke-here" in both  # not hidden by the noisy one
     assert f"$ {NOISY} (exit 1)" in both and "b-broke-here" in both
-    assert len(both) <= 1600  # the old total budget still holds
+    assert len(both) <= checks.TAIL + 100  # the total budget still holds
 
 
 def test_incident_the_builder_is_handed_every_failing_check_not_the_last_1500_chars(

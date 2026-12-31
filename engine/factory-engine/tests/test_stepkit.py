@@ -90,7 +90,7 @@ def test_a_receipt_is_for_the_code_whose_reviews_were_checked(
 
     monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
     monkeypatch.setattr(gate_run, "settle", settle)
-    monkeypatch.setattr(gate_run, "record_gate", lambda g: wrote.append(1))
+    monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: wrote.append(1))
     monkeypatch.setattr(gate, "adr_problems", lambda *a: [])
     out = gate.receipt_run(doc(suites={"sha": "c0de", "code": 0}), kit(leg))["output"]
     assert out["code"] is None and out["reopenAt"] == "suites" and not wrote
@@ -146,7 +146,7 @@ def test_receipt_needs_suites_and_security_on_the_candidate_sha(
     asked: list[str] = []
     monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
-    monkeypatch.setattr(gate_run, "record_gate", lambda g: asked.append("gate") or {})
+    monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: asked.append("gate") or {})
     risky = {**M1, "risky": True}
     suites = {"sha": "c0de", "code": 0, "pending": False}
     sec = {"t": "verify", "req": "security", "codeSha": "c0de", "result": "PASS"}
@@ -175,7 +175,7 @@ def test_a_receipt_failure_for_stale_suites_evidence_says_to_reopen_at_the_suite
 ) -> None:
     monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
-    monkeypatch.setattr(gate_run, "record_gate", lambda g: {})
+    monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: {})
     suites = {"sha": "old", "code": 0, "pending": False}
     out = gate.receipt_run(doc(suites=suites), kit(FakeChange(), plan_shell()))["output"]
     assert out["reopenAt"] == "suites" and "suites evidence" in out["problems"][0]

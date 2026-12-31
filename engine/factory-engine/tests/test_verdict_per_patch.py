@@ -13,8 +13,6 @@ from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.kit import Kit, RealShell
 from tests.test_hidden_tests import PASSING, store
 
-CMD = "make check"
-
 
 def git(repo: Path, *args: str) -> str:
     done = subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
@@ -75,27 +73,21 @@ def test_a_changed_test_the_proof_names_needs_it_again(repo: Path) -> None:
     assert proven(repo, {"tests/test_a.py": "x\n"}, **row) == {"req-1": "UNVERIFIED"}
 
 
-def passed(repo: Path, sha: str) -> dict[str, object]:
-    return {"t": "evidence", "kind": "checks", "result": "PASS", "command": CMD, "setup": "",
-            "codeSha": ledger.code_sha(repo, sha), "knownRed": []}  # fmt: skip
+def test_a_docs_only_head_runs_the_projects_checks_again(repo: Path) -> None:
+    """Format and links are checks too: only the very same files keep a result."""
+    count = repo.parent / "count"
+    check = f"echo x >> {count}"
+    first = commit(repo, {".factory/factory.yaml": f"checks:\n  - command: {check}\n"})
+    kit, ins = Kit(change=RealChange(), cwd=repo, shell=RealShell()), {"milestone": {"id": "M1"}}
 
+    def look(head: str) -> str:
+        out = verify.repo_checks(ins, kit, head, "")
+        kit.change.add(verify.checks_record(out, kit, "M1", head, ""))
+        return count.read_text()
 
-def checks_repo(repo: Path) -> str:
-    return commit(repo, {".factory/factory.yaml": f"checks:\n  - command: {CMD}\n"})
-
-
-def test_a_docs_only_head_keeps_the_previous_check_results(repo: Path) -> None:
-    proven = checks_repo(repo)
-    head = commit(repo, {"README.md": "new words\n", "docs/x.mdx": "y\n"})
-    out = verify.docs_since_proven(kit_of(repo, recs=[passed(repo, proven)]), head, "")
-    assert out is not None and out.ok and out.ran and "not run again" in out.transcript
-
-
-@pytest.mark.parametrize("name", ["src/a.py", "src/prompts/checkout.md"])
-def test_a_code_head_runs_the_checks_again(repo: Path, name: str) -> None:
-    proven = checks_repo(repo)
-    head = commit(repo, {"README.md": "new words\n", name: "z\n"})
-    assert verify.docs_since_proven(kit_of(repo, recs=[passed(repo, proven)]), head, "") is None
+    assert look(first) == look(first) == "x\n"
+    assert look(commit(repo, {"README.md": "new words\n"})) == "x\n" * 2
+    assert look(commit(repo, {"specs/a.md": "a spec\n"})) == "x\n" * 3
 
 
 def test_hidden_tests_are_kept_on_a_docs_head_and_run_again_on_a_code_head(repo: Path) -> None:

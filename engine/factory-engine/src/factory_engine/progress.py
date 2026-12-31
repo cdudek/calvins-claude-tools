@@ -37,6 +37,13 @@ STEP_WORDS: Final = {
 _ARROW = re.compile(r"^.*-> (?:refused|parked|blocked|failed|park): ")
 
 
+def suites_said(rec: RunRecord, *states: str) -> dict[str, str]:
+    """What each suite came to in the last look at them, only those in one of `states` when given
+    ("not run", "passed (repeated"): what did not run is said, never counted."""
+    said = ((rec.data.get("suites") or {}).get("output") or {}).get("checks") or {}
+    return {n: s for n, s in said.items() if not states or str(s).startswith(states)}
+
+
 def words(step: str | None) -> str:
     step = step or ""
     if step.startswith("fix-"):
@@ -195,9 +202,11 @@ def milestone_comment(
         where = f"Stopped: {plain_reason(child.reason, child.current)}"
     else:
         where = f"Now: {words(child.current)}"
+    said = "; ".join(f"{n} {s}" for n, s in (suites_said(child) if child else {}).items())
+    suites = [f"**Suites:** {said}"] if said else []
     return "\n".join(
         [f"**Milestone {mid}** {mark(child)}", "", "**Tasks**", *(tasks or ["- none listed"]), "",
-         f"**Verify:** {verify}", f"**Where:** {where}", "", f"**Updated:** {updated}"]
+         *suites, f"**Verify:** {verify}", f"**Where:** {where}", "", f"**Updated:** {updated}"]
     )  # fmt: skip
 
 

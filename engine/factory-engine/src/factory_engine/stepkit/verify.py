@@ -23,7 +23,7 @@ from factory_engine.stepkit.findings import format_finding, is_blocking, touched
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
 from factory_engine.stepkit.standing import CHECK_RUN as CHECK_RUN
 from factory_engine.stepkit.standing import TEST_PATH as TEST_PATH
-from factory_engine.stepkit.standing import is_doc, said_in, seen_at, unreached
+from factory_engine.stepkit.standing import said_in, seen_at, unreached
 
 PREFIX = "verifier"
 
@@ -31,13 +31,6 @@ PREFIX = "verifier"
 def _diff(kit: Kit, *args: str) -> list[str] | None:
     code, out = kit.shell.run(["git", "diff", "--no-renames", *args], kit.cwd)
     return out.splitlines() if code == 0 else None
-
-
-def docs_only_between(kit: Kit, old: str, new: str) -> bool:
-    """Every code path that differs between two commits or trees is documentation. An unreadable
-    diff is not docs-only."""
-    names = _diff(kit, "--name-only", old, new)
-    return names is not None and all(is_doc(p) or not checks.is_code(p) for p in names)
 
 
 MISSING_SCENARIOS = "hidden scenarios missing for this change"
@@ -476,42 +469,6 @@ def change_acs(root: Path, change: Any) -> dict[str, list[str]]:
     return light_path.parse(file.read_text()).acs if file.is_file() else {}
 
 
-def docs_since_proven(
-    kit: Kit, candidate: str, setup: str, known: list[dict[str, str]] | None = None
-) -> checks.Outcome | None:
-    """The previous PASS of the repo's checks (the newest `kind: checks` record) stands when only
-    docs and copy changed since the code it passed on: no rerun, the same result at the new head.
-    Any other diff, another command list or setup, or a code tree already cached (checks.py's
-    own key) returns None and the checks run as before."""
-    configured = checks.configured(kit.cwd)
-    code = kit.change.code_sha(candidate, kit.cwd)
-    want = "; ".join(str(c["command"]) for c in configured)
-    last = next(
-        (r for r in reversed(kit.change.records())
-         if r.get("t") == "evidence" and r.get("kind") == "checks"),
-        None,
-    )  # fmt: skip
-    if not (configured and code and last and last.get("result") == "PASS"):
-        return None
-    old = str(last.get("codeSha") or "")
-    if not old or old == code or last.get("command") != want or last.get("setup", "") != setup:
-        return None
-    if not docs_only_between(kit, old, code):
-        return None
-    red = checks.red_then(last, configured, known or [])
-    if red is None:
-        return None
-    own = checks.spec_ids(kit.cwd)
-    return checks.Outcome(
-        ran=True, commands=[str(c["command"]) for c in configured], known_red=red,
-        proved=[
-            r for c in configured if checks.named(c) not in red
-            for r in checks.credited(c, own, str(getattr(kit.change, "slug", "") or ""))
-        ],  # fmt: skip
-        transcript=f"docs only since the checks passed on {old[:12]}: not run again",
-    )  # fmt: skip
-
-
 def foreign_checkout(kit: Kit, slug: str) -> str:
     """Why `kit.cwd` is not a checkout the engine made for this run (`<repo>/.worktrees/<slug>-*`,
     see native.ensure_worktree); empty when it is. The repo root and a developer's own worktree,
@@ -717,6 +674,27 @@ def own_words(row: Any, ins: dict[str, Any]) -> Any:
     return {k: x for k, x in row.items() if k not in ("passedAt", "saw")}
 
 
+def repo_checks(ins: dict[str, Any], kit: Kit, candidate: str, setup: str) -> checks.Outcome:
+    """The project's own checks on `candidate`, by code. The suites step asks first, before
+    anything heavy; the verifier's step finds that result again on the same code."""
+    if docs_only(ins, kit):
+        return checks.Outcome(transcript="docs only: ci-paths.json selects no job")
+    change = ins.get("change") or {}
+    # a change of documentation alone is no reason to skip them: format and links are checks too
+    base = str(change.get("approved") or "")
+    return checks.run_checks(kit, candidate, base, setup, known_red_of(kit, change))
+
+
+def checks_record(
+    gate: checks.Outcome, kit: Kit, ms: Any, candidate: str, setup: str
+) -> dict[str, Any]:
+    return {
+        "t": "evidence", "kind": "checks", "M": ms, "result": gate.status.upper(),
+        "codeSha": kit.change.code_sha(candidate, kit.cwd), "beside": checks.beside(kit, candidate),
+        "command": "; ".join(gate.commands) or "-", "setup": setup, "knownRed": gate.known_red,
+    }  # fmt: skip
+
+
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`_evaluate`. A report it did not get to judge is kept with `evaluated: False`: the mark is
     the engine's to give, whatever the agent wrote, and a report without it is an older engine's."""
@@ -732,21 +710,8 @@ def _evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     rep = doc.get("output")
     gone = kit.change.withheld_checks()  # the owner shipped without these hidden checks
     exp, rep = withhold(exp, rep, gone)
-    change_info = ins.get("change") or {}
-    skipped = docs_only(ins, kit)
-    known = known_red_of(kit, change_info)
-    gate = (
-        checks.Outcome(transcript="docs only: ci-paths.json selects no job")
-        if skipped
-        else docs_since_proven(kit, exp["candidate"], str(ins.get("setup") or ""), known)
-        or checks.run_checks(  # code, not the model, runs the project's checks
-            kit,
-            exp["candidate"],
-            str(change_info.get("approved") or ""),
-            str(ins.get("setup") or ""),
-            known,
-        )
-    )
+    setup = str(ins.get("setup") or "")
+    gate = repo_checks(ins, kit, exp["candidate"], setup)  # code, not the model
     if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it
         return {
             "outcome": "unverified",
@@ -757,12 +722,7 @@ def _evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return {"outcome": "bug", "log": f"{told.CHECKS_FAILED} {gate.tails()}"}
     seen = gate.header().splitlines()[0] if gate.unchecked else ""  # said in every verdict's log
     if gate.ran:  # the repo's own checks, for the release PR's proof
-        kit.change.add(
-            {"t": "evidence", "kind": "checks", "M": m["id"], "result": gate.status.upper(),
-             "codeSha": kit.change.code_sha(exp["candidate"], kit.cwd),
-             "command": "; ".join(gate.commands) or "-", "setup": str(ins.get("setup") or ""),
-             "knownRed": gate.known_red}
-        )  # fmt: skip
+        kit.change.add(checks_record(gate, kit, m["id"], exp["candidate"], setup))
     if gate.blocks and ins.get("scope") == "final":  # the release is never built on no checks
         return {"outcome": "unproven", "log": UNCHECKED + "\n" + seen}
     if not receipts.verify_runs(ins):  # the checks above are this milestone's verification

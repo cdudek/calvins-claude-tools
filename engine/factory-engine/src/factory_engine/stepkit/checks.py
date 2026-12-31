@@ -25,7 +25,7 @@ from typing import Any
 
 import yaml
 
-from factory_engine import leftovers
+from factory_engine import ledger, leftovers
 from factory_engine.config import known_red_errors
 from factory_engine.settings import settings_file
 from factory_engine.stepkit import data
@@ -33,7 +33,7 @@ from factory_engine.stepkit.kit import Kit
 
 DEFAULT = "scripts/ci-local --cheap"
 _REQ = re.compile(r"\breq-\d+\b")
-TAIL = 1500  # characters of failure text handed to a builder, shared by every failing check
+TAIL = 6000  # characters of failure text handed to a builder, shared by every failing check
 _ERROR = re.compile(r"error|fail|exception|assert|panic|traceback", re.I)
 _NOISE = re.compile(r"[0-9a-f]{7,}|\d+")
 ENVIRONMENT = "environment:"  # a park reason's first word when the machine, not the code, failed
@@ -251,20 +251,27 @@ def red_then(
     return red
 
 
+def beside(kit: Kit, rev: str) -> str:
+    """What the checks can read and the code sha leaves out (`ledger.beside_code`)."""
+    own = Path(str(getattr(kit.change, "plan_path", "") or ".")).parent
+    return ledger.beside_code(kit.cwd, rev, str(own))
+
+
 def _passed_before(
     kit: Kit, candidate: str, checks: list[dict[str, Any]], setup: str, known: list[dict[str, str]]
 ) -> tuple[str, list[str]] | None:
     """The code sha and the known red checks when the ledger's `kind: checks` record says this very
     command list passed on this very code (`code_sha`: the tree without changes/, specs/ and
-    .factory/) after this very setup, else None. Other code, another list or another setup always
-    runs again; so does anything that did not pass. Only the newest such record counts."""
+    .factory/, and those as they were: `beside`) after this very setup, else None. Other code,
+    another list or another setup always runs again; so does anything that did not pass. Only the
+    newest such record counts."""
     sha = kit.change.code_sha(candidate, kit.cwd)
     want = "; ".join(str(c["command"]) for c in checks) or "-"
     for r in reversed(kit.change.records() if sha else []):
         if (
             r.get("t") == "evidence" and r.get("kind") == "checks" and r.get("result") == "PASS"
             and r.get("codeSha") == sha and r.get("command") == want
-            and r.get("setup", "") == setup
+            and r.get("setup", "") == setup and r.get("beside") == beside(kit, candidate)
         ):  # fmt: skip
             red = red_then(r, checks, known)
             return None if red is None else (str(sha), red)

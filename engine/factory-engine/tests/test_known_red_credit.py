@@ -63,7 +63,8 @@ def recorded(kit: Kit, out: checks.Outcome, head: str, **row: Any) -> None:
     """What `evaluate` files of a run of the checks."""
     kit.change.add({"t": "evidence", "kind": "checks", "result": out.status.upper(), "setup": "",
                     "codeSha": kit.change.code_sha(head, kit.cwd),
-                    "command": "; ".join(out.commands), "knownRed": out.known_red, **row})  # fmt: skip
+                    "beside": checks.beside(kit, head), "command": "; ".join(out.commands),
+                    "knownRed": out.known_red, **row})  # fmt: skip
 
 
 def test_the_second_lookup_credits_what_the_first_run_did(world: tuple[Kit, str]) -> None:
@@ -75,9 +76,6 @@ def test_the_second_lookup_credits_what_the_first_run_did(world: tuple[Kit, str]
     again = checks.run_checks(kit, head, base, known=KNOWN)
     assert "cached" in again.transcript
     assert again.proved == ["req-2"] and again.known_red == [RED]
-    docs = commit_file(kit.cwd, "README.md", "words")
-    kept = verify.docs_since_proven(kit, docs, "", KNOWN)
-    assert kept is not None and kept.proved == ["req-2"] and kept.known_red == [RED]
 
 
 def test_a_record_that_does_not_name_its_red_checks_is_not_used(world: tuple[Kit, str]) -> None:
@@ -87,8 +85,6 @@ def test_a_record_that_does_not_name_its_red_checks_is_not_used(world: tuple[Kit
     del kit.change.records()[-1]["knownRed"]  # an engine before 2.25.24 filed it
     again = checks.run_checks(kit, head, base, known=KNOWN)
     assert "cached" not in again.transcript and again.proved == ["req-2"]
-    docs = commit_file(kit.cwd, "README.md", "words")
-    assert verify.docs_since_proven(kit, docs, "", KNOWN) is None
 
 
 def test_an_unclear_record_is_no_pass_after_the_check_is_delisted(world: tuple[Kit, str]) -> None:

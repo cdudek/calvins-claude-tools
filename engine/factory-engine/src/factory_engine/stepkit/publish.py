@@ -295,6 +295,9 @@ def proof_lines(
     out += [f"- **Repo checks:** {r.get('result')} ({r.get('command')})"
             + (f"; failing as on the base: {', '.join(r['knownRed'])}" if r.get("knownRed") else "")
             for r in list(kind["checks"].values())[-1:]]  # fmt: skip
+    gates = [r for r in recs if r.get("t") == "gate" and r.get("codeSha") == code]
+    for name, state in ((gates[-1].get("checks") or {}) if gates else {}).items():
+        out.append(f"- **Suite {name}:** {state}")
     return out
 
 

@@ -27,15 +27,15 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
+import uuid
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_paths, compare, ledger, leftovers, repo_commands
+from factory_engine import ci_paths, compare, ledger, leftovers, new_check, repo_commands, turn
 from factory_engine.basetip import cut_ref
 from factory_engine.integrity import check, merge_subjects, merged_task
 from factory_engine.node_pin import missing
@@ -50,6 +50,7 @@ from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline; `suites[].timeout` names another
 FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
+WAIT_LIMIT = 6 * 3600.0  # so long a suite's clock may stand still in all; then it runs again
 # the checkout lacks what the plan's setup installs: not a result of the code
 ENV_FAIL = re.compile(
     r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found"
@@ -111,29 +112,100 @@ def job_env(cwd: Path, jobdir: Path | None = None) -> dict[str, str]:
     env.update({"CI": env.get("CI", "true"), "PYTHONDONTWRITEBYTECODE": "1"})
     if jobdir:
         env["DOCKER_CONFIG"] = str(jobdir / "docker")
+        env[WAITS] = str(jobdir / "waits")  # its own: the step's clock is not the suite's to touch
     return env
 
 
+def waiting(file: Path) -> bool:
+    """`file` (`WAITS`) names a live process: it waits for the machine."""
+    try:
+        return alive(int(file.read_text().split()[0]))
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def waits_for_another(file: Path, group: int) -> bool:
+    """A command inside a suite waits, and somebody outside the suite has the turn it waits for:
+    the second number in the file (a repo's own lock), else the holder of the heavy line. A suite
+    that says it waits while nobody, or only itself, has the turn counts as running."""
+    if not waiting(file):
+        return False
+    try:
+        said = file.read_text().split()
+        holder = int(said[1]) if len(said) > 1 else int((_holding() or {}).get("pid", 0))
+        return holder not in (0, os.getpid()) and alive(holder) and os.getpgid(holder) != group
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+class Clock:
+    """A suite's time limit. It stands still while a command of the suite waits for a turn that
+    somebody else has, for `WAIT_LIMIT` in all."""
+
+    def __init__(self, limit: float, waits: Path | None = None) -> None:
+        self.left, self.waited, self.waits, self.last = limit, 0.0, waits, time.monotonic()
+
+    def tick(self, group: int) -> bool:
+        """False when the time is over."""
+        now = time.monotonic()
+        spent, self.last = now - self.last, now
+        still = self.waits and self.waited < WAIT_LIMIT and waits_for_another(self.waits, group)
+        if still:
+            self.waited += spent
+        else:
+            self.left -= spent
+        return self.left > 0
+
+
+class Load:
+    """How loaded the Mac was during a suite. Critical memory pressure earns a failure its repeat;
+    a high load is only noted: this Mac has one for hours, and it excuses nothing."""
+
+    def __init__(self) -> None:
+        self.critical, self.most, self.next = False, 0.0, 0.0
+
+    def look(self) -> None:
+        if time.monotonic() < self.next:
+            return
+        self.next = time.monotonic() + float(os.environ.get("FACTORY_LOAD_POLL", "5"))
+        self.critical = self.critical or pressure_critical()
+        with contextlib.suppress(OSError):
+            self.most = max(self.most, os.getloadavg()[0])
+
+    def said(self) -> dict[str, Any]:
+        cores = os.cpu_count() or 1
+        high = {"load": f"load {self.most:.0f} on {cores} cores"} if self.most > 2 * cores else {}
+        return {**high, **({"pressure": True} if self.critical else {})}
+
+
 def run_shell(
-    cmd: str, cwd: Path, timeout: float, env: dict[str, str], pgfile: Path | None = None
-) -> tuple[int, bool, str]:
+    cmd: str, cwd: Path, timeout: float, env: dict[str, str], pgfile: Path | None = None,
+    waits: Path | None = None, load: Load | None = None,
+) -> tuple[int, bool, str]:  # fmt: skip
     """(returncode, timed out, output) of one shell command in its own session, so a timeout kills
-    its whole group. `pgfile` gets the group id, so a crashed worker's suite can be killed."""
+    its whole group. `pgfile` gets the group id, so a crashed worker's suite can be killed.
+    `waits`: the file a command in it writes while it waits for a turn (`Clock`)."""
     p = subprocess.Popen(
         ["/bin/sh", "-c", cmd], cwd=cwd, env=env, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, start_new_session=True,
     )  # fmt: skip
     if pgfile:
         pgfile.write_text(str(p.pid))
-    try:
-        text, _ = p.communicate(timeout=timeout)
+    clock = Clock(timeout, waits)
+    while True:
+        if load:
+            load.look()
+        try:
+            text, _ = p.communicate(timeout=max(0.01, min(1.0, clock.left)))
+        except subprocess.TimeoutExpired:
+            if clock.tick(p.pid):
+                continue
+            _killpg(p.pid)
+            text, _ = p.communicate()
+            return p.returncode, True, text.strip() + f"\ntimed out after {timeout} s"
         if p.returncode and (note := missing(env, cwd)):
             text = f"{text.rstrip()}\n{note}"
         return p.returncode, False, text.strip()
-    except subprocess.TimeoutExpired:
-        _killpg(p.pid)
-        text, _ = p.communicate()
-        return p.returncode, True, text.strip() + f"\ntimed out after {timeout} s"
 
 
 def _killpg(pid: int) -> None:
@@ -161,19 +233,69 @@ def heavy_lock() -> Path:
     return Path(os.environ.get("FACTORY_HEAVY_LOCK") or Path.home() / ".cache/factory/heavy.lock")
 
 
-def heavy_holder(default: str = "another run") -> str:
-    """'<suite> in <repo> (pid N)' of a live run holding a heavy slot; a dead holder's file goes."""
+def _holding() -> dict[str, Any] | None:
+    """What the live run holding the heavy slot wrote; a dead holder's file goes."""
     lock = heavy_lock()
     d = lock.with_name(lock.name + ".holders")
     for f in sorted(d.glob("*.json")) if d.is_dir() else ():
         try:
             h = json.loads(f.read_text())
             if alive(h["pid"]):
-                return f"{h['suite']} in {h['repo']} (pid {h['pid']})"
-        except (OSError, ValueError, KeyError):
+                return dict(h)
+        except (OSError, ValueError, KeyError, TypeError):
             pass
         f.unlink(missing_ok=True)
-    return default
+    return None
+
+
+def heavy_holder(default: str = "another run") -> str:
+    """'<suite> in <repo> (pid N)' of a live run holding a heavy slot."""
+    h = _holding()
+    return f"{h.get('suite')} in {h.get('repo')} (pid {h['pid']})" if h else default
+
+
+def inherited() -> bool:
+    """This process was started by a command that has the turn now (`turn.env`). The mark of a turn
+    that is over is worth nothing."""
+    mark = os.environ.get(turn.TURN)
+    return bool(mark and (_holding() or {}).get("turn") == mark and lock_held(heavy_lock()))
+
+
+class Place:
+    """One place in the heavy line: first come, first served, across every project of this machine.
+    The place is a file whose name begins with the time of asking and which the waiting process
+    keeps locked, so a dead one loses its place at once.
+    shortcut: an older engine, and a repo's lock of its own, take the lock without a place, so the
+    order does not hold against them until they are changed."""
+
+    def __init__(self, lock: Path, asked: float) -> None:
+        self.line = lock.with_name(lock.name + ".line")
+        self.line.mkdir(parents=True, exist_ok=True)
+        self.path = self.line / f"{asked:020.6f}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+        with self._door():
+            self.file = open(self.path, "a+")  # noqa: SIM115 - held for as long as it waits
+            fcntl.flock(self.file, fcntl.LOCK_EX)
+
+    @contextlib.contextmanager
+    def _door(self) -> Iterator[None]:
+        """Nobody looks at the line while a place is made: it would read as a dead one's."""
+        with open(self.line / ".door", "a+") as door:
+            fcntl.flock(door, fcntl.LOCK_EX)
+            yield
+
+    def first(self) -> bool:
+        with self._door():
+            for f in sorted(p for p in self.line.iterdir() if p.name != ".door"):
+                if f == self.path:
+                    return True
+                if lock_held(f):
+                    return False
+                f.unlink(missing_ok=True)
+        return True
+
+    def leave(self) -> None:
+        self.path.unlink(missing_ok=True)
+        self.file.close()
 
 
 def pressure_critical() -> bool:
@@ -198,11 +320,12 @@ class Busy(Exception):
 
 
 def take_heavy(
-    jobdir: Path, heavy: dict[str, str], within: float | None = None
+    jobdir: Path, heavy: dict[str, str], within: float | None = None, asked: float | None = None
 ) -> tuple[Any, Path]:
     """Block until this run holds the one heavy lock; the 900 s limit starts after. Admission
     pauses while memory pressure is critical and resumes after three calm reads. Returns the open
-    lock file and the holder file. `Busy` when `within` seconds were not enough."""
+    lock file and the holder file. `Busy` when `within` seconds were not enough. The line is fair
+    (`Place`); `asked` is when the run was asked for, if that was before this call."""
     until = None if within is None else time.monotonic() + within
     lock = heavy_lock()
     lock.parent.mkdir(parents=True, exist_ok=True)
@@ -213,49 +336,72 @@ def take_heavy(
         marker.write_text(json.dumps({"suite": heavy.get("suite", ""), **kw}))
 
     paused, calm, tried = False, 0, False
-    while True:
-        if tried and until is not None and time.monotonic() > until:
-            f.close()
-            raise Busy("memory pressure" if paused else heavy_holder())
-        tried = True
-        if pressure_critical():
-            paused, calm = True, 0
-            mark(reason="memory pressure is critical")
-            time.sleep(poll)
-            continue
-        if paused:
-            calm += 1
-            if calm < 3:
+    place = Place(lock, time.time() if asked is None else asked)
+    try:
+        while True:
+            if tried and until is not None and time.monotonic() > until:
+                f.close()
+                raise Busy("memory pressure" if paused else heavy_holder())
+            tried = True
+            if pressure_critical():
+                paused, calm = True, 0
+                mark(reason="memory pressure is critical")
                 time.sleep(poll)
                 continue
-            paused = False
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except BlockingIOError:
-            mark(behind=heavy_holder())
+            if paused:
+                calm += 1
+                if calm < 3:
+                    time.sleep(poll)
+                    continue
+                paused = False
+            try:
+                if place.first():
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+            except BlockingIOError:
+                pass
+            mark(behind=heavy_holder("an earlier one in the line"))
             time.sleep(0.2)
+    finally:
+        place.leave()
     marker.unlink(missing_ok=True)
     holders = lock.with_name(lock.name + ".holders")
     holders.mkdir(parents=True, exist_ok=True)
+    for left in holders.glob("*.json"):  # the lock is ours, so every other note is a dead one's
+        left.unlink(missing_ok=True)
     mine = holders / f"{os.getpid()}.json"
-    mine.write_text(
-        json.dumps({"pid": os.getpid(), "repo": heavy.get("repo", ""),
+    whole = mine.with_suffix(".tmp")  # in one move: a half-written note reads as a dead one's
+    whole.write_text(
+        json.dumps({"pid": os.getpid(), "repo": heavy.get("repo", ""), "turn": uuid.uuid4().hex,
                     "suite": heavy.get("suite", ""), "since": int(time.time())})
     )  # fmt: skip
+    os.replace(whole, mine)
     return f, mine
 
 
-WAITS = "FACTORY_WAITS"  # the file that says a step process waits for the lock: its pid
-_held = threading.local()
+def have_turn(mine: Path) -> None:
+    """The commands this thread starts from here on have the turn too."""
+    turn.held.mark = json.loads(mine.read_text())["turn"]
+
+
+def drop_heavy(lock: Any, mine: Path) -> None:
+    turn.held.mark = ""
+    mine.unlink(missing_ok=True)
+    lock.close()
+
+
+# the file a process that waits for its turn writes: its pid, and for a lock other than the heavy
+# line the pid of who has that one. It removes the file when the wait is over
+WAITS = "FACTORY_WAITS"
 
 
 @contextlib.contextmanager
 def heavy_slot(repo: Path, suite: str, within: float | None = None) -> Iterator[None]:
     """Hold the machine-wide heavy lock for the block, waiting for it first; a block inside
-    another of the same thread has it already. Never start a detached job in one and wait for
-    it: the job takes the lock itself. The step's deadline does not run while it waits."""
-    if getattr(_held, "now", False):
+    another of the same thread has it already, and so has a command that such a block started.
+    Never start a detached job in one and wait for it: the job takes the lock itself. The step's
+    deadline does not run while it waits."""
+    if turn.env() or inherited():
         yield
         return
     waits = Path(os.environ[WAITS]) if os.environ.get(WAITS) else None
@@ -269,13 +415,11 @@ def heavy_slot(repo: Path, suite: str, within: float | None = None) -> Iterator[
             if waits:
                 with contextlib.suppress(OSError):
                     waits.unlink(missing_ok=True)
-        _held.now = True
         try:
+            have_turn(mine)
             yield
         finally:
-            _held.now = False
-            mine.unlink(missing_ok=True)
-            lock.close()
+            drop_heavy(lock, mine)
 
 
 def log_timing(state_dir: str, rec: dict[str, Any]) -> None:
@@ -381,29 +525,32 @@ def job_main(jobdir: Path) -> int:
     is heavy, checks the checkout is still at the code the job was started for (else the result is
     `stale` and certifies nothing), runs the command and publishes result.json by rename."""
     spec = json.loads((jobdir / "job.json").read_text())
-    lock = take_heavy(jobdir, spec["heavy"]) if spec.get("heavy") else None
+    heavy = spec.get("heavy") if not inherited() else None
+    lock = take_heavy(jobdir, heavy, asked=spec.get("t0")) if heavy else None
+    if lock:
+        have_turn(lock[1])
     start = time.time()
     cwd = Path(spec["cwd"])
 
     def at_sha() -> bool:
         return not spec.get("sha") or _out(cwd, "rev-parse", "HEAD") == spec["sha"]
 
-    stale, before = not at_sha(), leftovers.untracked(cwd)
+    stale, before, load = not at_sha(), leftovers.untracked(cwd), Load()
     rc, timed_out, text = (
         (None, False, "")
         if stale
-        else run_shell(spec["cmd"], cwd, spec["timeout"], job_env(cwd, jobdir), jobdir / "pgid")
-    )
+        else run_shell(spec["cmd"], cwd, spec["timeout"], job_env(cwd, jobdir), jobdir / "pgid",
+                       jobdir / "waits", load)
+    )  # fmt: skip
     stale = stale or not at_sha()  # the checkout moved while the suite ran
     if not stale:
         leftovers.note_generated(cwd, before)
     (jobdir / "out.txt").write_text(text)
-    res = {"rc": rc, "timedOut": timed_out, **({"stale": True} if stale else {})}
+    res = {"rc": rc, "timedOut": timed_out, **({"stale": True} if stale else {}), **load.said()}
     (jobdir / "result.json.tmp").write_text(json.dumps(res))
     os.replace(jobdir / "result.json.tmp", jobdir / "result.json")
     if lock:
-        lock[1].unlink(missing_ok=True)
-        lock[0].close()
+        drop_heavy(*lock)
     if t := spec.get("timing"):
         log_timing(
             t["dir"],
@@ -411,7 +558,7 @@ def job_main(jobdir: Path) -> int:
              "suite": (spec.get("heavy") or {}).get("suite") or t.get("name"),
              "step": t.get("step"),
              "heavy": bool(spec.get("heavy")), "enqueue": spec.get("t0"), "start": start,
-             "end": time.time(), "rc": rc, "timedOut": timed_out, "stale": stale},
+             "end": time.time(), "rc": rc, "timedOut": timed_out, "stale": stale, **load.said()},
         )  # fmt: skip
     return 0
 
@@ -620,14 +767,40 @@ def resumed(recs: list[dict[str, Any]]) -> int:
     return max((int(r.get("n", 0)) for r in recs if r.get("t") == "resume"), default=0)
 
 
-def flaky_count(recs: list[dict[str, Any]], ms: str, name: str, since: int = 0) -> int:
+def flaky_count(
+    recs: list[dict[str, Any]], ms: str, name: str, since: int = 0, side: str = ""
+) -> int:
     """The flaky reruns of a suite; with `since`, only those after that ledger number. The
-    position counts, not the record's `n`: an attempt keeps its own rerun count in `n`."""
+    position counts, not the record's `n`: an attempt keeps its own rerun count in `n`. With
+    `side`, without the repeats of another side (`repeats`); "both" leaves the reruns of both."""
     return sum(
         1 for i, r in enumerate(recs, 1)
         if r.get("t") == "attempt" and r.get("kind") == "flaky" and r.get("M") == ms
         and r.get("name") == name and i > since
+        and not (side and r.get("repeat") and r.get("side") != side)
     )  # fmt: skip
+
+
+def repeats(recs: list[dict[str, Any]], ms: str, key: tuple[Any, ...]) -> list[dict[str, Any]]:
+    """The repeats of one side alone since the latest resume, after its own time limit or critical
+    memory pressure. `key`: suite, side, code and inputs. One for each: the second failure
+    counts."""
+    since = resumed(recs)
+    return [
+        r for i, r in enumerate(recs, 1)
+        if r.get("t") == "attempt" and r.get("repeat") and r.get("M") == ms and i > since
+        and (r.get("name"), r.get("side"), r.get("codeSha"), r.get("inputHash")) == key[:4]
+    ]  # fmt: skip
+
+
+def failed_before(recs: list[dict[str, Any]], ms: str, name: str) -> bool:
+    """The newest result of this suite on this milestone's candidate is no pass: it runs first."""
+    last = next(
+        (r for r in reversed(recs) if r.get("t") == "checkpoint" and r.get("suite") == name
+         and r.get("side") == "candidate" and r.get("M", ms) == ms),
+        None,
+    )  # fmt: skip
+    return last is not None and last.get("result") != "PASS"
 
 
 def find_checkpoint(
@@ -677,6 +850,7 @@ def died_twice(jobdir: Path) -> bool:
 def job_of(g: Gate, key: tuple[Any, ...], since: list[int]) -> Path:
     """The folder of the job for `key`. A run after a resume gets its own, so a failure from before
     it is not read again; but one that still runs, or passed, is waited for and not started anew."""
+
     def at(n: int) -> Path:
         return g.jobs_dir / ledger.digest(*key, *([n] if n else []))[:16]
 
@@ -732,6 +906,30 @@ def settle(g: Gate) -> GateResult:
         wait_jobs(g.live, engine)
 
 
+def place_of(
+    g: Gate, name: str, cmd: str, side: str, wt: Path, timeout: int, recs: list[dict[str, Any]]
+) -> tuple[tuple[str, str, str | None, str, int], Path]:
+    """The key of this run (what it is judged by) and the folder of its job."""
+    # another limit is another run: a TIMEOUT under the old one says nothing under the new one
+    limit = [timeout] if timeout != TEST_TIMEOUT else []
+    beside = ledger.beside_code(wt, "HEAD", str(Path(g.plan_path).parent))
+    inputs = ledger.digest(name, cmd, g.plan.get("setup", ""), *limit, beside)
+    key = (name, side, g.code(wt), inputs, flaky_count(recs, g.mid, name, side=side))
+    since = [int(r.get("n", 0)) for r in recs if r.get("t") == "resume"]
+    return key, job_of(g, key, sorted(since))
+
+
+def under_way(g: Gate, name: str, cmd: str, timeout: int) -> bool:
+    """The candidate's run of this suite at this code has a result, or a job that will give one."""
+    recs = g.records()
+    key, jobdir = place_of(g, name, cmd, "candidate", g.top, timeout, recs)
+    return bool(find_checkpoint(recs, key)) or job_state(jobdir)[0] in ("queued", "running", "done")
+
+
+GREEN_ON_REPEAT = "green only when repeated, for the second time in this run: the check or what it "
+GREEN_ON_REPEAT += "tests needs a repair"
+
+
 def checkpoint(
     g: Gate, name: str, cmd: str, side: str, wt: Path, heavy: bool = True,
     timeout: int = TEST_TIMEOUT,
@@ -742,14 +940,10 @@ def checkpoint(
     if code is None:
         return None
     recs = g.records()
-    # another limit is another run: a TIMEOUT under the old one says nothing under the new one
-    limit = [timeout] if timeout != TEST_TIMEOUT else []
-    inputs = ledger.digest(name, cmd, g.plan.get("setup", ""), *limit)
-    nonce = flaky_count(recs, g.mid, name)
-    if rec := find_checkpoint(recs, (name, side, code, inputs, nonce)):
+    key, jobdir = place_of(g, name, cmd, side, wt, timeout, recs)
+    if rec := find_checkpoint(recs, key):
         return rec
-    since = [int(r.get("n", 0)) for r in recs if r.get("t") == "resume"]
-    jobdir = job_of(g, (name, side, code, inputs, nonce), sorted(since))
+    inputs, nonce = key[3], key[4]
     state_, res, text = job_state(jobdir)
     if state_ == "lost" and died_twice(jobdir):
         return {"env": True, "died": True, "result": "FAIL", "tail": DIED_TWICE}
@@ -775,12 +969,24 @@ def checkpoint(
     env = result == "FAIL" and env_failure(ENV_FAIL, text, wt)
     if env:  # the finished run is not kept either, or the next call would read the same failure
         shutil.rmtree(jobdir, ignore_errors=True)
+    tail = "\n".join(text.splitlines()[-40:])[-6000:]
+    said = {k: res[k] for k in ("load", "pressure") if res.get(k)}
+    if again := repeats(recs, g.mid, key):
+        said["repeated"] = again[-1]["what"]
+        green = [
+            r for r in recs
+            if r.get("t") == "checkpoint" and r.get("repeated") and r.get("result") == "PASS"
+            and (r.get("M"), r.get("suite"), r.get("side")) == (g.mid, name, side)
+        ]  # fmt: skip
+        if result == "PASS" and side == "candidate" and green:  # no third one: it is a finding
+            result, said["unsteady"] = "FAIL", True
+            tail = f"{GREEN_ON_REPEAT} ({again[-1]['what']})\n{again[-1].get('tail', '')}"
     rec = {
         "t": "checkpoint", "suite": name, "side": side, "codeSha": code, "inputHash": inputs,
-        "nonce": nonce, "result": result, "ids": ids,
+        "nonce": nonce, "result": result, "ids": ids, "M": g.mid, **said,
         "partial": result == "FAIL" and compare.partial(text),
         "errs": compare.error_lines(text, wt) if result == "FAIL" else [],
-        "tail": "\n".join(text.splitlines()[-40:])[-6000:], **({"env": True} if env else {}),
+        "tail": tail, **({"env": True} if env else {}),
     }  # fmt: skip
     return g.kit.change.add(rec)
 
@@ -816,11 +1022,32 @@ def judge(cand: dict[str, Any], base: dict[str, Any]) -> tuple[str, str]:
     return "pre", ""
 
 
+def repeat_once(g: Gate, row: dict[str, Any], timeout: int) -> bool:
+    """True when this failure came with the suite's own time limit or with critical memory pressure
+    and gets its one repeat, alone, at the end of the line. A high load alone is no reason."""
+    limit = f"its limit of {timeout} s ran out"
+    what = limit if row["result"] == "TIMEOUT" else "memory pressure was critical while it ran"
+    recs = g.records()
+    if row["result"] == "PASS" or not (row["result"] == "TIMEOUT" or row.get("pressure")):
+        return False
+    key = {k: row.get(k) for k in ("side", "codeSha", "inputHash")}
+    name = row["suite"]
+    if row.get("unsteady") or repeats(recs, g.mid, (name, *key.values())):
+        return False
+    g.kit.change.add(
+        {"t": "attempt", "kind": "flaky", "repeat": True, "M": g.mid, "name": name, **key,
+         "what": what, "tail": str(row.get("tail", ""))[-2000:],
+         "n": flaky_count(recs, g.mid, name, resumed(recs)) + 1}
+    )  # fmt: skip
+    return True
+
+
 def check_one(
     g: Gate, name: str, cmd: str, target: str, timeout: int = TEST_TIMEOUT
 ) -> tuple[str, str, list[str]]:
     """Run (or read) one command on both sides as needed: (verdict, note, tail lines), the verdict
-    one of ok|pre|fail|pending|inconclusive|env|died. For env the note names the side."""
+    one of ok|pre|fail|pending|inconclusive|env|died. For env the note names the side. A failure
+    the machine may have caused is repeated once before anything is compared (`repeat_once`)."""
     if g.code(g.top) is None:  # no job could ever start: polling it would never end
         return "fail", f"the candidate checkout {g.top} has no readable HEAD", []
     cand = checkpoint(g, name, cmd, "candidate", g.top, timeout=timeout)
@@ -828,23 +1055,52 @@ def check_one(
         return "pending", "", []
     if cand.get("env"):
         return "died" if cand.get("died") else "env", "candidate", cand["tail"].splitlines()
+    again = f"repeated: {cand['repeated']}" if cand.get("repeated") else ""
     if cand["result"] == "PASS":
-        return "ok", "", []
+        return "ok", again, []
+    if repeat_once(g, cand, timeout):
+        return "pending", "repeated", []
+    # beside the result, never in the reason: it differs each time and excuses nothing
+    noted = [f"(the Mac had {cand['load']} while this ran)"] if cand.get("load") else []
+    tail = [*noted, *cand["tail"].splitlines()]
+
+    def said(note: str) -> str:
+        return "; ".join(x for x in (note, again) if x)
+
+    if cand.get("unsteady"):
+        return "fail", "green only when repeated, twice in this run", tail
+    if cand["result"] == "TIMEOUT":
+        return "fail", said(f"its limit of {timeout} s ran out twice"), tail
+    if new := new_check.why(g.top, cmd, target):
+        return "fail", said(f"new, no comparison: the base lacks {new}"), tail
     bw, why = ensure_baseline(g, target)
     if why:
-        return "fail", why, cand["tail"].splitlines()
+        return "fail", why, tail
     if g.code(bw) is None:
-        return "fail", f"the baseline worktree {bw} has no readable HEAD", cand["tail"].splitlines()
+        return "fail", f"the baseline worktree {bw} has no readable HEAD", tail
     base = checkpoint(g, name, cmd, "base", bw, timeout=timeout)
     if base is None:
         return "pending", "", []
     if base.get("env"):
         return "died" if base.get("died") else "env", "base", base["tail"].splitlines()
+    if repeat_once(g, base, timeout):
+        return "pending", "repeated", []
+    if base["result"] == "TIMEOUT":
+        return "fail", said("no comparison: the base ran out of its limit twice"), tail
+    if (
+        base["result"] == "FAIL" and not base["ids"] and new_check.UNKNOWN.search(base["tail"])
+        and not new_check.UNKNOWN.search(cand["tail"])
+    ):  # fmt: skip
+        return "fail", said("new, no comparison: the base does not know an option of it"), tail
     verdict, note = judge(cand, base)
-    return verdict, note, cand["tail"].splitlines()
+    if verdict == "inconclusive" and cand.get("repeated"):
+        verdict = "fail"  # it had its second run
+    return verdict, said(note), tail
 
 
 # ---- the gate ----
+
+STATES = {"ok": "passed", "pre": "fails as on the base", "pending": "not finished"}
 
 
 @dataclass
@@ -855,6 +1111,8 @@ class GateResult:
     environment: bool = False  # a suite failed for the environment twice: not a builder's to fix
     lines: list[str] = field(default_factory=list)
     items: list[dict[str, Any]] = field(default_factory=list)
+    # what each suite came to, in words: passed | repeated | as on the base | failed | not run ...
+    checks: dict[str, str] = field(default_factory=dict)
 
     def fail(self, part: str, text: str) -> None:
         if part not in self.failed:
@@ -955,10 +1213,22 @@ def evaluate(g: Gate) -> GateResult:
     if not ok:
         res.fail("ruletest", why)
     code, died = g.code(g.top), False
+    suites = suites_of(g)
+    res.checks = {str(s["name"]): "not run" for s in suites}
+    # what failed last runs first, and the others start only when it is good on this very code
+    first = [s for s in suites if failed_before(recs, g.mid, str(s["name"]))]
     # a suite that starts now would still run while a builder repairs what already failed
-    for suite in [] if g.docs_only or res.failed else suites_of(g):
+    for suite in (
+        [] if g.docs_only or res.failed else [*first, *(s for s in suites if s not in first)]
+    ):
         name, cmd = str(suite["name"]), str(suite["cmd"])
+        held = first and suite not in first and (res.pending or res.failed)
+        if held and not under_way(g, name, cmd, suite_timeout(suite)):
+            res.lines.append(f"GATE tests NOT RUN {name}: what failed before comes first")
+            continue
         verdict, note, tail = check_one(g, name, cmd, target, suite_timeout(suite))
+        noted = f" ({note})" if note else ""
+        res.checks[name] = STATES.get(verdict, "failed") + (noted if verdict == "ok" else "")
         if verdict == "env" and retry_setup(g, name, note, code, target):
             verdict = "pending"  # the plan's setup ran again: both sides run fresh
         if verdict == "pending":
@@ -967,7 +1237,7 @@ def evaluate(g: Gate) -> GateResult:
         elif verdict == "pre":
             res.lines.append(f"GATE tests PRE-EXISTING {name}")
         elif verdict == "ok":
-            res.lines.append(f"GATE tests OK {name}")
+            res.lines.append(f"GATE tests OK {name}{noted}")
         elif verdict == "env":
             res.environment = True
             res.fail("tests", f"{name}: the {note} checkout lacks what the plan's setup installs")
@@ -976,7 +1246,8 @@ def evaluate(g: Gate) -> GateResult:
             died = True
             res.fail("tests", f"{name}: {tail[0]}")
         elif verdict == "inconclusive":
-            n = flaky_count(g.records(), g.mid, name, resumed(g.records())) + 1
+            now = g.records()
+            n = flaky_count(now, g.mid, name, resumed(now), side="both") + 1
             if n > FLAKY_RERUNS:
                 res.fail("tests", f"{name}: {note}")
                 res.items.append({"kind": "suite", "reason": f"{name}: {note}"})
@@ -991,7 +1262,7 @@ def evaluate(g: Gate) -> GateResult:
                         "n": n,
                     }
                 )
-                res.pending = True
+                res.pending, res.checks[name] = True, STATES["pending"]
                 res.lines.append(f"GATE tests PENDING {name} (rerun: {note})")
         else:
             res.fail("tests", f"{name}" + (f" ({note})" if note else ""))
@@ -1007,14 +1278,15 @@ def evaluate(g: Gate) -> GateResult:
     return res
 
 
-def record_gate(g: Gate) -> dict[str, Any]:
+def record_gate(g: Gate, checks: dict[str, str] | None = None) -> dict[str, Any]:
     """The receipt `integrate` and `release-merge` require, for the base the candidate was
-    compared against."""
+    compared against. `checks`: what each suite came to, for the pull request."""
     st = state(g)
     base = cut_ref(str(g.plan.get("base") or "main"))
     return g.kit.change.add(
         {"t": "gate", "M": g.mid, "codeSha": g.code(g.top), "target": st.get("target"),
-         "baseOid": _out(g.top, "rev-parse", "--verify", "--quiet", base) or None}
+         "baseOid": _out(g.top, "rev-parse", "--verify", "--quiet", base) or None,
+         **({"checks": checks} if checks else {})}
     )  # fmt: skip
 
 

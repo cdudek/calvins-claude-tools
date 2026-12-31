@@ -75,7 +75,9 @@ def test_a_heavy_job_queues_behind_the_holder_and_never_times_out_while_waiting(
     assert not (tmp_path / "jobs" / "b-started").exists()
     (tmp_path / "jobs" / "release").write_text("")
     assert wait_for(lambda: gate_run.job_state(b)[0] == "done")
-    assert json.loads((b / "result.json").read_text()) == {"rc": 0, "timedOut": False}
+    done = json.loads((b / "result.json").read_text())
+    done.pop("load", None)  # this machine's load, when it is high
+    assert done == {"rc": 0, "timedOut": False}
     assert (tmp_path / "jobs" / "b-started").exists()
     assert wait_for(lambda: gate_run.heavy_holder() == "another run")  # the holder goes with it
 
