@@ -298,7 +298,7 @@ def test_a_failure_the_base_already_has_is_pre_existing_and_does_not_fail_the_ga
     res = f.drive()
     assert res.code == 0 and "GATE tests PRE-EXISTING unit" in res.lines
     assert {c["side"] for c in f.leg.records() if c["t"] == "checkpoint"} == {"candidate", "base"}
-    assert not gate_run.baseline_path(f.gate()).exists()  # the baseline goes with the gate
+    assert not (f.repo / ".worktrees/x-M1-baseline").exists()  # the baseline goes with the gate
 
 
 def test_a_base_with_no_code_runs_its_side_and_compares(tmp_path: Path) -> None:

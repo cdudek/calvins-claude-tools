@@ -61,7 +61,7 @@ ENV_FAIL = re.compile(
 
 
 # what a kept result means; another number makes every older one run again
-RESULTS = 2  # 2: a run that a signal ended is no comparison, and the base's setup went through
+RESULTS = 2  # 2: a run that a signal ended is no comparison
 
 
 def by_signal(rc: int) -> bool:
@@ -581,8 +581,7 @@ def revision(g: Gate) -> str:
 
 
 def baseline_path(g: Gate) -> Path:
-    # not `baseline`: an older engine's folder has no `ready_note`; it is not used and not touched
-    return g.root / ".worktrees" / task_name(g, "baseline-2")
+    return g.root / ".worktrees" / task_name(g, "baseline")
 
 
 def run_setup(g: Gate, wt: Path) -> bool:
@@ -595,58 +594,26 @@ def run_setup(g: Gate, wt: Path) -> bool:
         return run_shell(setup, wt, TEST_TIMEOUT, job_env(wt))[0] == 0
 
 
-def commit_of(g: Gate, target: str) -> str:
-    return _out(g.top, "rev-parse", "--verify", "--quiet", f"{target}^{{commit}}")
-
-
-def ready_note(g: Gate, wt: Path) -> Path:
-    """Holds the commit this setup went through on. It lies in git's own folder of the worktree
-    `wt`, so it goes with it."""
-    at = Path(_out(wt, "rev-parse", "--path-format=absolute", "--git-dir"))
-    return at / f"factory-setup-{ledger.digest(setup_command(g.plan))[:12]}"
-
-
-def is_ready(g: Gate, wt: Path, commit: str) -> bool:
-    note = ready_note(g, wt)
-    return bool(commit) and _out(wt, "rev-parse", "HEAD") == commit and (
-        not setup_command(g.plan) or (note.is_file() and note.read_text() == commit)
-    )  # fmt: skip
-
-
-def ensure_baseline(g: Gate, target: str, again: bool = False) -> tuple[Path, str | None]:
+def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
     """(path, None) of the detached baseline worktree at the target with `setup` run (kept when it
-    exists: a detached run may still be using it), else (path, why it failed). One whose setup
-    failed or was cut off is no base, and no setup runs twice in one folder: it is made afresh.
-    `again`: make it afresh also when its setup went through."""
-    path, setup, commit = baseline_path(g), setup_command(g.plan), commit_of(g, target)
-    if not commit:
-        return path, f"the base {target} is no commit here"
+    exists: a detached run may still be using it), else (path, why it failed)."""
+    path = baseline_path(g)
     if path.exists():
         if why := leftovers.why_no_git(path):
             return path, why
-        if not again and is_ready(g, path, commit):
+        if _out(path, "rev-parse", "HEAD") == _out(g.top, "rev-parse", f"{target}^{{commit}}"):
             return path, None
-    # the turn first: a stop in the wait must not leave a baseline without its setup. The folder
-    # and its commit are looked at again under it: they can change while this waits
-    with heavy_slot(g.top, "setup") if setup else contextlib.nullcontext():
-        if path.exists():
-            if why := leftovers.why_no_git(path):
-                return path, why
-            if not again and is_ready(g, path, commit):
-                return path, None
-            # an interrupted run left it, or it is at an older target; a job in there ends `stale`
-            ready_note(g, path).unlink(missing_ok=True)
-            if not leftovers.drop(g.top, path):
-                return path, f"the baseline worktree {path} is not ready and cannot be removed"
-        code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), commit)
+        # an interrupted run left it at an older target; a job in there ends as `stale`
+        if not leftovers.drop(g.top, path):
+            return path, f"the baseline worktree {path} is at another base and cannot be removed"
+    # the turn first: a stop in the wait must not leave a baseline without its setup
+    with heavy_slot(g.top, "setup") if setup_command(g.plan) else contextlib.nullcontext():
+        code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), target)
         if code:
             return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
-        if not run_setup(g, path):
-            return path, f"setup `{g.plan.get('setup')}` failed in the baseline worktree {path}"
-        if _out(path, "rev-parse", "HEAD") != commit:
-            return path, f"the baseline worktree {path} moved to another commit during its setup"
-        if setup:
-            ready_note(g, path).write_text(commit)
+        ready = run_setup(g, path)
+    if not ready:
+        return path, f"setup `{g.plan.get('setup')}` failed in the baseline worktree {path}"
     return path, None
 
 
@@ -818,8 +785,6 @@ def checkpoint(
     """The ledger checkpoint of `cmd` on this side at this code SHA: read it, else start the
     detached run (once; a lost one again) and return None while it runs."""
     head, code, tree = at = reading(g, wt)  # once: the key and the job are of the same commit
-    if side == "base" and head != commit_of(g, target):
-        return None  # another commit stands there now: the next look sets the base up again
     if code is None:
         return None
     recs = g.records()
@@ -980,10 +945,9 @@ def retry_setup(g: Gate, name: str, side: str, code: str | None, target: str) ->
         return False
     mark.parent.mkdir(parents=True, exist_ok=True)
     mark.write_text("1")
-    if side == "candidate":
-        run_setup(g, g.top)
-        return True
-    return ensure_baseline(g, target, again=True)[1] is None
+    wt = g.top if side == "candidate" else ensure_baseline(g, target)[0]
+    run_setup(g, wt)
+    return True
 
 
 def suites_of(g: Gate) -> list[dict[str, Any]]:
