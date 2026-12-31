@@ -72,8 +72,13 @@ def certify(doc: dict[str, Any], kit: Kit, again: bool = False) -> dict[str, Any
     means that the checks run."""
     g = gate_run.Gate.from_doc(doc, kit)
     tree = g.tree(g.top)
-    if not again and (row := receipts.gate(kit.change.records(), g.mid, g.scope, g.approved, tree)):
-        return {"code": 0, "gate": row}
+    if not again:
+        base = gate_run.repin_to_cut(g, gate_run.state(g))
+        row = receipts.gate(kit.change.records(), g.mid, g.scope, g.approved, tree, base)
+        # suites that did not run are good only while the change is documentation alone
+        if row and (g.docs_only or all(s["result"] != "not run" for s in row["suites"].values())):
+            return {"code": 0, "gate": row}
+        g.settled = gate_run.written_since(g)
     out = look(doc, kit, g)
     if out["code"] == 0 and not out["failed"] and tree and out["tree"] == tree == g.tree(g.top):
         out["gate"] = gate_run.record_gate(g, out["commit"], out)

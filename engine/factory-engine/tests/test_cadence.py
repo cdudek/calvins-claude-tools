@@ -129,7 +129,7 @@ def test_a_candidate_with_failing_suites_never_ships_under_lean() -> None:
     assert rec.status == "park" and "release-pr" not in path
     # and a milestone's record, or one of other code, is none for the release: the checks run again
     for row in (gate_row(), gate_row(scope="release", tree="0ld")):
-        assert receipts.gate([row], "M1", "release", "b" * 40, "c0de") is None
+        assert receipts.gate([row], "M1", "release", "b" * 40, "c0de", "") is None
 
 
 def test_the_release_candidate_needs_a_pass_for_every_requirement_whatever_the_cadence() -> None:

@@ -58,9 +58,18 @@ def milestone_repo(tmp_path: Path) -> tuple[Path, str]:
     return repo, base
 
 
-def run_integrate(repo: Path, leg: FakeChange, ship: dict[str, Any] | None = None) -> str:
+def run_integrate(
+    repo: Path, leg: FakeChange, ship: dict[str, Any] | None = None, shell: RealShell | None = None
+) -> str:
+    """With the record that this candidate is checked against the target the state file names."""
+    state = repo / ".factory/state/M1.json"
+    target = json.loads(state.read_text())["target"] if state.exists() else ""
+    for r in leg.recs:
+        if r["t"] == "gate":
+            r["target"] = target
     d = doc(shipping=SHIP if ship is None else ship)
-    return str(publish.integrate_run(d, real_kit(repo, leg))["output"]["status"])
+    kit = real_kit(repo, leg, shell) if shell else real_kit(repo, leg)
+    return str(publish.integrate_run(d, kit)["output"]["status"])
 
 
 # ---- integrate: the compare-and-swap ----
@@ -112,8 +121,8 @@ def test_a_lost_compare_and_swap_is_moved_not_merged(tmp_path: Path) -> None:
             return super().run(argv, cwd)
 
     leg = FakeChange(recs=full_ledger(), holdout="d1")
-    out = publish.integrate_run(doc(shipping=SHIP), real_kit(repo, leg, Racy()))["output"]
-    assert out["status"] == "moved" and len(leg.recs) == len(full_ledger())
+    assert run_integrate(repo, leg, shell=Racy()) == "moved"
+    assert len(leg.recs) == len(full_ledger())
 
 
 def test_integrating_again_after_a_spec_only_commit_advances_its_own_head(tmp_path: Path) -> None:

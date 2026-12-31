@@ -167,6 +167,7 @@ class Scope:
     granted_delete: list[str] = field(default_factory=list)  # test files a grant lets go whole
     granted_retire: dict[str, set[str]] = field(default_factory=dict)  # blocks that may go whole
     protected: list[str] = field(default_factory=list)  # the plan's extra protected globs
+    settled: frozenset[str] = frozenset()  # what the engine itself wrote after the gate
     owner_ok: list[str] = field(default_factory=list)  # protected paths the owner approved
     baselines: dict[str, str] = field(default_factory=dict)  # path -> lower|higher-is-better
     target: str | None = None  # a test is new when absent here (else: status A)
@@ -443,7 +444,7 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
             if _blob(repo, "HEAD", p) == _blob(repo, scope.approved, p)
         }
     for path, status in changed.items():
-        if tracker and path.startswith(tracker):
+        if (tracker and path.startswith(tracker)) or path in scope.settled:
             continue
         if path in approved or _engine_write(repo, mb, path, scope):
             continue

@@ -113,6 +113,8 @@ class _FakeGate:
     plan: dict[str, Any] = {}
     live: set[Path] = set()
     mid, scope, approved = "M1", "milestone", "b" * 40
+    docs_only = False
+    settled: frozenset[str] = frozenset()
 
     def __init__(self, leg: FakeChange | None = None) -> None:
         self.leg = leg or FakeChange()
@@ -122,12 +124,15 @@ class _FakeGate:
 
     tree = code
 
+    def records(self) -> list[dict[str, Any]]:
+        return self.leg.records()
+
 
 def fake_gate(monkeypatch: pytest.MonkeyPatch, g: _FakeGate | None = None) -> None:
     """A gate with no repo below it: its suites are what the test makes `evaluate` say."""
     monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: g or _FakeGate(k.change))
     monkeypatch.setattr(gate_run, "state", lambda g: {})
-    monkeypatch.setattr(gate_run, "repin_to_cut", lambda g, st: None)
+    monkeypatch.setattr(gate_run, "repin_to_cut", lambda g, st: "")
     monkeypatch.setattr(gate_run, "suites_of", lambda g: [])
 
 

@@ -61,9 +61,10 @@ def milestone_doc() -> dict[str, Any]:
 
 
 def gate_row(ms: str = "M1", scope: str = "milestone", tree: str = "c0de") -> dict[str, Any]:
-    """The record that every check is good, as `gate_run.record_gate` writes it."""
+    """The record that every check is good, as `gate_run.record_gate` writes it (no target: these
+    checkouts have no state file that names one)."""
     return {"t": "gate", "M": ms, "scope": scope, "approved": "b" * 40, "commit": "a" * 40,
-            "tree": tree, "codeSha": tree, "target": "b" * 40,
+            "tree": tree, "codeSha": tree, "target": "",
             "repo": {"commands": ["make check"], "result": "PASS", "knownRed": []},
             "suites": {"unit": {"cmd": "x", "result": "passed"}}}  # fmt: skip
 

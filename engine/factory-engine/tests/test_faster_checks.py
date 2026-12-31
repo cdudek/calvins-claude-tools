@@ -22,7 +22,7 @@ from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.progress import milestone_comment
 from factory_engine.record import RunRecord
 from factory_engine.runs import line
-from factory_engine.stepkit import checks, gate, native, publish, verify
+from factory_engine.stepkit import checks, delta, gate, native, publish, told, verify
 from factory_engine.stepkit.kit import RealShell
 from tests.test_gate_run import Fixture, git, suite, wait_for
 
@@ -392,6 +392,64 @@ def test_a_milestones_record_is_not_the_releases_and_the_release_runs_e2e(tmp_pa
     assert ran(tmp_path) == ["e2e"]
 
 
+def test_a_record_is_read_for_its_own_base_and_only_when_every_suite_ran(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [counted("a", red("old"), tmp_path)])  # fails on the base too
+    doc = checked(f, "true")
+    row = gate.certify(doc, f.kit)["gate"]
+    assert row["suites"]["a"]["result"] == "fails as on the base"
+    assert gate.certify(doc, f.kit)["gate"]["n"] == row["n"]
+    # the base moves to the candidate's own first commit, the tree stays
+    git(f.repo, "update-ref", "refs/factory/x/cut", "HEAD")
+    f.commit("b.txt")
+    row = gate.certify(doc, f.kit)["gate"]
+    git(f.repo, "update-ref", "refs/factory/x/cut", f.target)
+    (f.repo / ".factory/state/M1.json").write_text(json.dumps({"target": f.target, "tasks": {}}))
+    f.leg.add({"t": "nochange", "M": "M1", "T": "T1"})
+    assert gate.certify(doc, f.kit)["gate"]["target"] == f.target != row["target"]
+    held = {**row, "target": f.target, "suites": {"a": {"cmd": "x", "result": "not run"}}}
+    f.leg.add({k: v for k, v in held.items() if k not in ("n", "at")})  # of documentation alone
+    assert gate.certify(doc, f.kit)["gate"]["suites"]["a"]["result"] == "fails as on the base"
+
+
+DELTA = """## specs/a.md
+### ADDED Requirements
+- req-1: When a, the system shall b
+- req-2: When c, the system shall d
+"""
+
+
+def test_what_the_engine_writes_after_the_gate_is_checked_and_is_nobodys_breach(
+    tmp_path: Path,
+) -> None:
+    """The delta (one id renumbered, one requirement waived) and the UI baseline are commits after
+    the gate: every release takes this way."""
+    f = Fixture(tmp_path, [counted("a", "true", tmp_path)], files={
+        "specs/a.md": "- req-1: taken by another change\n", "changes/x/delta.md": DELTA})
+    doc = checked(f, "true")
+    f.target = git(f.repo, "rev-parse", "HEAD")  # the settings are older than the milestone
+    git(f.repo, "update-ref", "refs/remotes/origin/main", f.target)
+    f.merge_task()
+    f.leg.add({"t": "accepted", "M": "M1", "T": "T1"})
+    ins = doc["inputs"]
+    ms = {**ins["milestone"], "covers": ["req-1", "req-2"]}
+    ins.update(milestone=ms, milestones=[ms], requirements=[])
+    assert "gate" in gate.certify(doc, f.kit, again=True)
+    ran(tmp_path)
+    f.leg.add({"t": "grant", "kind": "waive", "reqs": ["req-2"], "why": "later"})
+    assert delta.run(doc, f.kit)["output"]["files"] == ["specs/a.md"]
+    for n in (1, 2):  # a second visit of the same step writes a newer baseline
+        shot = f.repo / ".factory/ui-baseline/home.style.json"
+        shot.parent.mkdir(exist_ok=True)
+        shot.write_text(f"[{n}]")
+        git(f.repo, "add", "-f", str(shot))
+        git(f.repo, "commit", "-qm", "chore: ui baseline")
+        bad = publish.uncertified(f.kit, ins, ms, [ms])
+        assert bad is None and ran(tmp_path) == ["a"], bad
+    # whoever builds has no such right: the ordinary gate still names both
+    shown = gate.suites_run(doc, f.kit)["log"]
+    assert "specs/a.md" in shown and "ui-baseline" in shown
+
+
 def test_a_red_check_on_what_would_be_pushed_goes_to_a_repair(tmp_path: Path) -> None:
     f = Fixture(tmp_path, [])
     ins = {**checked(f, "echo types are broken; exit 1")["inputs"], "shipping": {}}
@@ -440,6 +498,9 @@ def test_the_longer_output_is_read_and_widens_no_right() -> None:
     assert "src/early.py" in out.said() and "src/early.py" not in out.tails()
     files, _ = native.round_files({"tasks": [{"files": ["a.py"]}]}, None, out.said(), Path("/r"))
     assert files == ["a.py"]
+    order = told.order(f"the checker's words\n{told.CHECKS_FAILED} {out.said()}", [], "M1")
+    files, _ = native.round_files({"tasks": [{"files": ["a.py"]}]}, None, order, Path("/r"))
+    assert files == ["a.py"] and "src/early.py" in order  # and as a failed verify hands it on
     near = checks.Outcome(False, failed=[("lint", 1, "src/late.py:1: bad")])
     files, _ = native.round_files({"tasks": [{"files": ["a.py"]}]}, None, near.said(), Path("/r"))
     assert files == ["a.py", "src/late.py"]  # as before

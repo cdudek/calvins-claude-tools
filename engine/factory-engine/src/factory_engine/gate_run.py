@@ -31,7 +31,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -42,8 +42,9 @@ from factory_engine.node_pin import missing
 from factory_engine.plancheck import setup_command
 from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
+from factory_engine.stepkit.baseline import BASELINE
 from factory_engine.stepkit.kit import Kit, milestone_of
-from factory_engine.stepkit.receipts import merged
+from factory_engine.stepkit.receipts import latest, merged
 from factory_engine.stepkit.receipts import outcome as task_outcome
 from factory_engine.tasks import NO_PROJECT, env_failure, milestone_scope, repin
 from factory_engine.tasks import revision as task_revision
@@ -542,6 +543,7 @@ class Gate:
     release: bool = False  # the release candidate: the repo's whole e2e suite is one more suite
     ships: bool = False  # the release's receipt (only it names the milestones): every suite counts
     live: set[Path] = field(default_factory=set)  # the jobs the last `evaluate` left running
+    settled: frozenset[str] = frozenset()  # what the engine wrote after the gate (`written_since`)
 
     @classmethod
     def from_doc(cls, doc: dict[str, Any], kit: Kit) -> Gate:
@@ -1037,6 +1039,7 @@ def integrity(g: Gate, st: dict[str, Any], checked: list[str]) -> tuple[bool, li
     """Test integrity of the milestone's merged tasks (the native `integrity.check` over the
     milestone's scope: its tasks' files and the ledger's grants)."""
     scope = milestone_scope(g.plan, g.ms, g.records(), str(st["target"]), revision(g), g.slug)
+    scope = replace(scope, settled=g.settled)
     # the same checkout tree against the same target and scope gives the same answer: a pass is
     # kept (a visit after a fix that changed nothing, and the receipt's own pass, cost nothing)
     key = ledger.digest(_out(g.top, "rev-parse", "HEAD^{tree}"), st["target"], repr(scope))
@@ -1180,6 +1183,18 @@ def evaluate(g: Gate) -> GateResult:
     return res
 
 
+def written_since(g: Gate) -> frozenset[str]:
+    """What the engine wrote into the candidate after its gate: the delta in specs/ and the UI
+    baseline, each held to its own rule by the step that wrote it. No builder works between the
+    gate and the one who merges or publishes; only those two may ask (`gate.certify`)."""
+    was = latest(g.records(), "gate", M=g.mid, scope=g.scope, approved=g.approved)
+    at = str((was or {}).get("commit") or "")
+    if not at or _git(g.top, "merge-base", "--is-ancestor", at, "HEAD").returncode:
+        return frozenset()
+    diff = ("diff", "--no-renames", "--name-only", at, "HEAD", "--", "specs", str(BASELINE))
+    return frozenset([*_out(g.top, *diff).splitlines(), *((was or {}).get("settled") or [])])
+
+
 def record_gate(g: Gate, commit: str, out: dict[str, Any]) -> dict[str, Any]:
     """The one record that says a candidate is checked: which commit and tree, against which base,
     which checks ran and what came out. Merging and publishing read this and nothing else
@@ -1192,7 +1207,7 @@ def record_gate(g: Gate, commit: str, out: dict[str, Any]) -> dict[str, Any]:
          "tree": g.kit.change.tree(commit, g.top), "codeSha": g.kit.change.code_sha(commit, g.top),
          "target": st.get("target"),
          "baseOid": _out(g.top, "rev-parse", "--verify", "--quiet", base) or None,
-         "repo": out["repo"],
+         "repo": out["repo"], "settled": sorted(g.settled),
          "suites": {n: {"cmd": c, "result": out["checks"].get(n, "not run")}
                     for n, c in commands.items()}}
     )  # fmt: skip

@@ -351,14 +351,14 @@ def proven(recs: Records, req: str, code: str, holdout: str | None) -> bool:
 
 
 def gate(
-    recs: Records, ms: Any, scope: str, approved: str, tree: str | None
+    recs: Records, ms: Any, scope: str, approved: str, tree: str | None, target: Any
 ) -> dict[str, Any] | None:
     """The record that every required check is good on this very tree (`gate_run.record_gate`). One
-    of another tree, of a milestone where a release is asked for, of another approved plan or of
-    an older form (it names no tree) is none."""
+    of another tree, compared with another base, of a milestone where a release is asked for, of
+    another approved plan or of an older form (it names no tree) is none."""
     if not tree:
         return None
-    return latest(recs, "gate", M=ms, scope=scope, approved=approved, tree=tree)
+    return latest(recs, "gate", M=ms, scope=scope, approved=approved, tree=tree, target=target)
 
 
 def milestone_missing(
