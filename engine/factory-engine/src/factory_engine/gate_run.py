@@ -595,13 +595,14 @@ def run_setup(g: Gate, wt: Path) -> bool:
         return run_shell(setup, wt, TEST_TIMEOUT, job_env(wt))[0] == 0
 
 
-# a package manager does nothing at all without its project file
-MANAGERS = ("npm", "pnpm", "yarn", "bun", "cargo", "go")
+# commands that do nothing at all without the project file, and run nothing else before they say so
+INSTALLS = ("npm ci", "npm i", "npm install", "pnpm i", "pnpm install", "yarn install",
+            "bun install", "cargo fetch", "go mod download")  # fmt: skip
 
 
 def nothing_to_set_up(g: Gate, wt: Path) -> bool:
     """After a failed setup: it failed only because the base has no project yet. Known for sure
-    when it is one command, or a chain of `&&`, that begins with a package manager, and this first
+    when it is one command, or a chain of `&&`, that begins with a plain install, and this first
     command alone says so: then nothing after it ran."""
     lex = shlex.shlex(setup_command(g.plan) or "", posix=False, punctuation_chars=True)
     lex.whitespace_split, lex.commenters = True, ""
@@ -610,9 +611,10 @@ def nothing_to_set_up(g: Gate, wt: Path) -> bool:
     except ValueError:  # an open quote
         return False
     odd = [w for w in words if w != "&&" and (set(w) <= set(lex.punctuation_chars) or "`" in w)]
-    if not words or words[0] not in MANAGERS or odd or "\n" in str(setup_command(g.plan)):
-        return False
     first = " ".join(words[: words.index("&&")] if "&&" in words else words)
+    plain = any(f"{first} ".startswith(f"{x} ") for x in INSTALLS)
+    if not plain or odd or "\n" in str(setup_command(g.plan)):
+        return False
     with heavy_slot(g.top, "setup"):
         rc, late, text = run_shell(first, wt, TEST_TIMEOUT, job_env(wt))
     return rc != 0 and not late and not by_signal(rc) and no_project(text, wt)
