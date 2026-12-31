@@ -32,6 +32,9 @@ class Change(FakeChange):
     def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
         return ledger.code_sha(self.root, rev)
 
+    def tree(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
+        return ledger.tree(self.root, rev)
+
 
 @pytest.fixture
 def world(tmp_path: Path) -> tuple[Kit, str]:
@@ -59,11 +62,12 @@ def listed(root: Path) -> None:
     (root / ".factory" / "factory.yaml").write_text(CONFIG + more)
 
 
-def recorded(kit: Kit, out: checks.Outcome, head: str, **row: Any) -> None:
+def recorded(kit: Kit, out: checks.Outcome, head: str, base: str, **row: Any) -> None:
     """What `evaluate` files of a run of the checks."""
     kit.change.add({"t": "evidence", "kind": "checks", "result": out.status.upper(), "setup": "",
                     "codeSha": kit.change.code_sha(head, kit.cwd),
-                    "beside": checks.beside(kit, head), "command": "; ".join(out.commands),
+                    "tree": kit.change.tree(head, kit.cwd), "selected": out.selected,
+                    "base": base, "command": "; ".join(out.commands),
                     "knownRed": out.known_red, **row})  # fmt: skip
 
 
@@ -72,7 +76,7 @@ def test_the_second_lookup_credits_what_the_first_run_did(world: tuple[Kit, str]
     head = commit_file(kit.cwd, "a.txt", "x")
     first = checks.run_checks(kit, head, base, known=KNOWN)
     assert first.ok and first.known_red == [RED] and first.proved == ["req-2"]
-    recorded(kit, first, head)
+    recorded(kit, first, head, base)
     again = checks.run_checks(kit, head, base, known=KNOWN)
     assert "cached" in again.transcript
     assert again.proved == ["req-2"] and again.known_red == [RED]
@@ -81,7 +85,7 @@ def test_the_second_lookup_credits_what_the_first_run_did(world: tuple[Kit, str]
 def test_a_record_that_does_not_name_its_red_checks_is_not_used(world: tuple[Kit, str]) -> None:
     kit, base = world
     head = commit_file(kit.cwd, "a.txt", "x")
-    recorded(kit, checks.run_checks(kit, head, base, known=KNOWN), head)
+    recorded(kit, checks.run_checks(kit, head, base, known=KNOWN), head, base)
     del kit.change.records()[-1]["knownRed"]  # an engine before 2.25.24 filed it
     again = checks.run_checks(kit, head, base, known=KNOWN)
     assert "cached" not in again.transcript and again.proved == ["req-2"]
@@ -90,7 +94,7 @@ def test_a_record_that_does_not_name_its_red_checks_is_not_used(world: tuple[Kit
 def test_an_unclear_record_is_no_pass_after_the_check_is_delisted(world: tuple[Kit, str]) -> None:
     kit, base = world
     head = commit_file(kit.cwd, "a.txt", "x")
-    recorded(kit, checks.run_checks(kit, head, base, known=KNOWN), head)
+    recorded(kit, checks.run_checks(kit, head, base, known=KNOWN), head, base)
     old = {k: v for k, v in kit.change.records()[-1].items() if k != "knownRed"}
     kit.change.records().insert(0, old)  # an older engine's record behind the one that names it
     assert not checks.run_checks(kit, head, base, known=[]).ok
@@ -108,7 +112,7 @@ def test_two_folders_with_one_command_are_two_checks(world: tuple[Kit, str]) -> 
     head = commit_file(kit.cwd, "web/red.sh", "true\n")
     first = checks.run_checks(kit, head, base, known=KNOWN)
     assert first.ok and first.known_red == [RED] and first.proved == ["req-2"]
-    recorded(kit, first, head)
+    recorded(kit, first, head, base)
     again = checks.run_checks(kit, head, base, known=KNOWN)
     assert "cached" in again.transcript and again.proved == ["req-2"]
 
@@ -150,7 +154,7 @@ def test_the_final_check_files_its_red_checks_and_asks_the_agent_for_their_requi
 def test_a_check_no_longer_listed_as_red_is_no_pass_any_more(world: tuple[Kit, str]) -> None:
     kit, base = world
     head = commit_file(kit.cwd, "a.txt", "x")
-    recorded(kit, checks.run_checks(kit, head, base, known=KNOWN), head)
+    recorded(kit, checks.run_checks(kit, head, base, known=KNOWN), head, base)
     assert not checks.run_checks(kit, head, base, known=[]).ok
 
 

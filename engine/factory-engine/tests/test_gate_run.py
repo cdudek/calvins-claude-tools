@@ -278,7 +278,8 @@ def test_a_green_suite_passes_and_the_receipt_names_code_target_and_base(tmp_pat
     f.commit("b.txt")
     res = f.drive()
     assert (res.code, res.failed) == (0, []) and "GATE tests OK unit" in res.lines
-    rec = gate_run.record_gate(f.gate())
+    rec = gate_run.record_gate(f.gate(), git(f.repo, "rev-parse", "HEAD"),
+                               {"repo": {}, "checks": res.checks})  # fmt: skip
     assert rec["t"] == "gate" and rec["M"] == "M1" and rec["target"] == f.target
     assert rec["codeSha"] == f.leg.code_sha("HEAD", f.repo) and rec["baseOid"] == f.target
     cps = [r for r in f.leg.records() if r["t"] == "checkpoint"]
@@ -328,14 +329,6 @@ def test_a_suite_with_no_project_on_either_side_reads_pre_existing(tmp_path: Pat
     f.commit("b.txt")
     res = f.drive()
     assert res.code == 0 and "GATE tests PRE-EXISTING unit" in res.lines
-
-
-def test_flaky_reruns_after_a_resume_count_by_ledger_position_not_their_own_n() -> None:
-    recs = [{"t": "resume"}] * 47 + [{"t": "resume"}]  # the resume is record 48
-    recs += [{"t": "attempt", "kind": "flaky", "M": "M4", "name": "types", "n": 1}]
-    assert (
-        gate_run.flaky_count(recs, "M4", "types", gate_run.resumed([{"t": "resume", "n": 48}])) == 1
-    )
 
 
 def test_pnpm_missing_binary_is_an_environment_failure() -> None:
@@ -424,7 +417,8 @@ def test_a_suite_runs_as_long_as_the_plan_says(tmp_path: Path) -> None:
     specs = [json.loads(x.read_text()) for x in g.jobs_dir.glob("*/job.json")]
     assert {x["timeout"] for x in specs} == {1, 30}
     f.wait_jobs()
-    assert "GATE tests OK unit" in gate_run.evaluate(g).lines
+    said = "GATE tests OK unit (repeated: its limit of 1 s ran out)"
+    assert said in gate_run.evaluate(g).lines
 
 
 def test_a_suite_runs_at_its_milestones_and_every_one_at_the_release(tmp_path: Path) -> None:
@@ -737,7 +731,6 @@ def test_a_resume_drops_cached_failures_but_keeps_passes() -> None:
     assert gate_run.find_checkpoint([fail, resume, {**fail, "n": 4}], key)["n"] == 4
     flaky = {"t": "attempt", "kind": "flaky", "M": "M1", "name": "build", "n": 2}
     assert gate_run.flaky_count([flaky, resume], "M1", "build") == 1  # the nonce keeps it
-    assert gate_run.flaky_count([flaky, resume], "M1", "build", gate_run.resumed([resume])) == 0
 
 
 def test_a_failed_suite_runs_again_after_a_resume(tmp_path: Path) -> None:
@@ -748,7 +741,7 @@ def test_a_failed_suite_runs_again_after_a_resume(tmp_path: Path) -> None:
     (f.repo / "fixed").write_text("")  # the owner fixes the environment
     f.leg.add({"t": "resume", "why": "factory resume"})
     res = f.drive(max_polls=20)
-    assert res.code == 0 and "GATE tests OK unit" in res.lines
+    assert res.code == 0 and res.lines[-1].startswith("GATE tests OK unit (repeated: ")
 
 
 # ---- the python tier, on real pytest (S/test_e2e_tiers.py, the gate's half) ----

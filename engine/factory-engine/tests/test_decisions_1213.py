@@ -17,6 +17,7 @@ from factory_engine.stepkit import architecture, publish, verify
 from factory_engine.stepkit import risk as risk_step
 from factory_engine.stepkit.fake import FakeChange, FakeShell
 from factory_engine.stepkit.kit import Kit, RealShell
+from tests.conftest import gate_row
 from tests.test_publish import Gh, ship_it
 from tests.test_stepkit import SHA, doc, full_release_ledger, release_doc
 
@@ -370,12 +371,14 @@ LEDGER = [
 
 def test_the_proof_has_one_line_per_requirement_and_never_a_hidden_checks_contents() -> None:
     hidden = [{"check": "scenario-1", "codeSha": "c0de", "result": "FAIL", "text": "never shown"}]
-    lines = publish.proof_lines(LEDGER, ["req-1", "req-2"], "c0de", hidden)
+    lines = publish.proof_lines(LEDGER, ["req-1", "req-2"], "c0de", hidden, gate=gate_row())
     assert lines == [
         "- **req-1:** builder `npm test` PASS; final check PASS (builder) saw `3 passed`",
         "- **req-2:** builder none; final check none",
         "- **hidden test scenario-1:** FAIL",
         "- **Repo checks:** PASS (make check)",
+        "- **Suite unit:** passed",
+        "- **Checked commit:** aaaaaaaaaaaa, compared with bbbbbbbbbbbb",
     ]
     assert "never shown" not in "\n".join(lines)
 

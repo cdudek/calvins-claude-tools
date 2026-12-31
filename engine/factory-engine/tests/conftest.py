@@ -60,6 +60,14 @@ def milestone_doc() -> dict[str, Any]:
     return copy.deepcopy(yaml.safe_load((M1 / "flows" / "milestone.yaml").read_text()))
 
 
+def gate_row(ms: str = "M1", scope: str = "milestone", tree: str = "c0de") -> dict[str, Any]:
+    """The record that every check is good, as `gate_run.record_gate` writes it."""
+    return {"t": "gate", "M": ms, "scope": scope, "approved": "b" * 40, "commit": "a" * 40,
+            "tree": tree, "codeSha": tree, "target": "b" * 40,
+            "repo": {"commands": ["make check"], "result": "PASS", "knownRed": []},
+            "suites": {"unit": {"cmd": "x", "result": "passed"}}}  # fmt: skip
+
+
 def flow_of(doc: dict[str, Any]) -> Flow:
     return parse_flow(doc, "test.yaml")
 

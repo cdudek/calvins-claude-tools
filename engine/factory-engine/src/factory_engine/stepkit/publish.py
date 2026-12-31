@@ -77,6 +77,25 @@ def gh_run(kit: Kit, argv: list[str], cwd: Path | None = None) -> tuple[int, str
 # ---- integrate ----
 
 
+def uncertified(
+    kit: Kit, ins: dict[str, Any], ms: dict[str, Any], milestones: list[dict[str, Any]] | None
+) -> dict[str, Any] | None:
+    """None when the record says that every required check is good on the tree that is checked out;
+    it is put into `ins` for the PR. Without one the checks run now. Else why not, and whether no
+    repair can help (`stop`: the environment, or no verdict)."""
+    from factory_engine.stepkit import gate  # late: gate reads the verifier's step
+
+    asked = {"change": ins.get("change"), "milestone": ms, "ci": ins.get("ci")}
+    more = {"milestones": milestones} if milestones is not None else {}
+    got = gate.certify({"inputs": {**asked, **more}}, kit)
+    if row := got.get("gate"):
+        ins["gate"] = row
+        return None
+    said = str(got.get("log") or "")
+    why = f"the checks of this very commit are not good:\n{said}"
+    return {"log": why, "stop": bool(got.get("environment") or got["code"] in (0, 3))}
+
+
 def integrate_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     m = milestone_of(doc)
     code = kit.change.code_sha("HEAD", kit.cwd) or ""
@@ -86,6 +105,9 @@ def integrate_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )
     if missing:
         return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
+    if bad := uncertified(kit, ins, m, None):  # a refresh merges the tip and looks again
+        status = "refused" if bad["stop"] else "moved"
+        return result(output={"status": status}, log=bad["log"])
     status, log = integrate.integrate(
         kit, m["id"], dict(ins.get("shipping") or {}), dict(ins["change"])["slug"]
     )
@@ -269,6 +291,7 @@ def withheld_line(
 def proof_lines(
     recs: list[dict[str, Any]], reqs: list[str], code: str,
     hidden: list[dict[str, Any]] | None = None, unproven: Collection[str] = (),
+    gate: dict[str, Any] | None = None,
 ) -> list[str]:  # fmt: skip
     """One line per requirement (the builder's evidence, then the final check's row), one per
     hidden check (its id and verdict, never its contents; they come from the verifier's private
@@ -278,9 +301,6 @@ def proof_lines(
              if r.get("t") == "verify" and r.get("codeSha") == code and r.get("req")}  # fmt: skip
     kind = {
         "hidden": {str(r.get("check")): r for r in hidden or [] if r.get("codeSha") == code},
-        "checks": {str(r.get("check")): r for r in recs
-                   if r.get("t") == "evidence" and r.get("kind") == "checks"
-                   and r.get("codeSha") == code},
     }  # fmt: skip
     out = []
     for req in reqs:
@@ -292,12 +312,14 @@ def proof_lines(
         saw = f" saw `{str(f['observed'])[:120]}`" if f and f.get("observed") else ""
         out.append(f"- **{req}:** builder {have}; final check {row}{saw}")
     out += [f"- **hidden test {i}:** {r.get('result')}" for i, r in sorted(kind["hidden"].items())]
-    out += [f"- **Repo checks:** {r.get('result')} ({r.get('command')})"
-            + (f"; failing as on the base: {', '.join(r['knownRed'])}" if r.get("knownRed") else "")
-            for r in list(kind["checks"].values())[-1:]]  # fmt: skip
-    gates = [r for r in recs if r.get("t") == "gate" and r.get("codeSha") == code]
-    for name, state in ((gates[-1].get("checks") or {}) if gates else {}).items():
-        out.append(f"- **Suite {name}:** {state}")
+    if gate:  # the one record of the checks: this commit, this base, what ran, what came out
+        repo = gate["repo"]
+        out.append(f"- **Repo checks:** {repo['result']} ({'; '.join(repo['commands']) or '-'})"
+                   + (f"; failing as on the base: {', '.join(repo['knownRed'])}"
+                      if repo["knownRed"] else ""))  # fmt: skip
+        out += [f"- **Suite {n}:** {s['result']}" for n, s in gate["suites"].items()]
+        out.append(f"- **Checked commit:** {str(gate['commit'])[:12]}, "
+                   f"compared with {str(gate['target'])[:12]}")  # fmt: skip
     return out
 
 
@@ -757,6 +779,7 @@ def release_body(
             code,
             [r for r in kit.change.hidden_results() if str(r.get("check")) not in withheld],
             {str(u.get("id")) for u in ins.get("unproven") or []},
+            ins.get("gate"),
         )
         + videos
         + [f"- **Hidden checks:** {n}" for n in [ins.get("holdoutNote")] if n]
@@ -989,6 +1012,13 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not only:  # the snapshots against the approved baseline, then the new baseline joins the PR
         unasked, approve = ui_baseline(kit, leg["slug"], pr_base(kit, ins))
         ins = {**ins, "uiUnasked": unasked, "uiBaseline": approve}
+    # last, on what is pushed: the delta in specs/ and the baseline are commits after the gate
+    whole = None if only else milestones
+    if bad := uncertified(kit, ins, only or (milestones[-1] if milestones else {}), whole):
+        if bad["stop"]:
+            out = {"status": "refused", "why": bad["log"][:300], "reopenAt": "suites"}
+            return result(output=out, log=bad["log"])
+        return result(output={"status": "ci-red", "pr": ""}, log=bad["log"])
     rc, sha = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
     src_head = sha.strip()
     src = sha.strip()

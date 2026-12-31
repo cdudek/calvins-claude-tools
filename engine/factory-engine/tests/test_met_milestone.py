@@ -13,6 +13,7 @@ from factory_engine.stepkit import publish, receipts
 from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.kit import Kit, RealShell
 from factory_engine.stepkit.premise import premise_eval
+from tests.conftest import gate_row
 from tests.test_publish import git, real_kit
 from tests.test_stepkit import doc
 
@@ -53,7 +54,7 @@ def released(
     ms = {"id": "M1", "tasks": [task]}
     leg = FakeChange(holdout="d1", recs=[
         {"t": "nochange", "M": "M1", "T": "T1", "said": "done"},
-        {"t": "gate", "M": "M1", "codeSha": "c0de"},
+        gate_row(),
         {"t": "verify", "req": "req-1", "codeSha": "c0de", "result": "PASS", "digest": "d1",
          "M": "M1"},
     ])  # fmt: skip

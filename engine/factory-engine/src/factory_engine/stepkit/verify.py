@@ -686,11 +686,13 @@ def repo_checks(ins: dict[str, Any], kit: Kit, candidate: str, setup: str) -> ch
 
 
 def checks_record(
-    gate: checks.Outcome, kit: Kit, ms: Any, candidate: str, setup: str
+    gate: checks.Outcome, kit: Kit, ms: Any, candidate: str, setup: str, base: str
 ) -> dict[str, Any]:
     return {
         "t": "evidence", "kind": "checks", "M": ms, "result": gate.status.upper(),
-        "codeSha": kit.change.code_sha(candidate, kit.cwd), "beside": checks.beside(kit, candidate),
+        "codeSha": kit.change.code_sha(candidate, kit.cwd),
+        "tree": kit.change.tree(candidate, kit.cwd),
+        "selected": gate.selected, "base": base,
         "command": "; ".join(gate.commands) or "-", "setup": setup, "knownRed": gate.known_red,
     }  # fmt: skip
 
@@ -710,6 +712,7 @@ def _evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     rep = doc.get("output")
     gone = kit.change.withheld_checks()  # the owner shipped without these hidden checks
     exp, rep = withhold(exp, rep, gone)
+    change_info = ins.get("change") or {}
     setup = str(ins.get("setup") or "")
     gate = repo_checks(ins, kit, exp["candidate"], setup)  # code, not the model
     if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it
@@ -719,10 +722,12 @@ def _evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             "log": "check environment: " + gate.tails(),
         }
     if not gate.ok:
-        return {"outcome": "bug", "log": f"{told.CHECKS_FAILED} {gate.tails()}"}
+        return {"outcome": "bug", "log": f"{told.CHECKS_FAILED} {gate.said()}"}
     seen = gate.header().splitlines()[0] if gate.unchecked else ""  # said in every verdict's log
     if gate.ran:  # the repo's own checks, for the release PR's proof
-        kit.change.add(checks_record(gate, kit, m["id"], exp["candidate"], setup))
+        kit.change.add(checks_record(
+            gate, kit, m["id"], exp["candidate"], setup, str(change_info.get("approved") or "")
+        ))
     if gate.blocks and ins.get("scope") == "final":  # the release is never built on no checks
         return {"outcome": "unproven", "log": UNCHECKED + "\n" + seen}
     if not receipts.verify_runs(ins):  # the checks above are this milestone's verification

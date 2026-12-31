@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
-from factory_engine.gate_run import waiting
 from factory_engine.node_pin import missing
 
 POLL = 0.05
@@ -54,6 +53,14 @@ def kill_group(pgid: int, grace: float = 2.0) -> None:
             return
         time.sleep(POLL)
     _signal(pgid, signal.SIGKILL)
+
+
+def _waiting(file: Path) -> bool:
+    try:
+        os.kill(int(file.read_text()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def run_child(
@@ -131,7 +138,7 @@ def _supervise(
     try:
         while proc.poll() is None:
             now = time.monotonic()
-            if waits and waiting(waits):
+            if waits and _waiting(waits):
                 start, last[0] = start + now - seen, now
             seen = now
             if now - start > deadline:

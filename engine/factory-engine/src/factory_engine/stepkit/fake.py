@@ -73,6 +73,9 @@ class FakeChange:
     def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
         return self.code
 
+    def tree(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
+        return self.code_sha(rev, cwd)
+
     def holdout_digest(self) -> str | None:
         return self.holdout
 

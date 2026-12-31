@@ -39,6 +39,9 @@ class RealChange(FakeChange):
     def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
         return ledger.code_sha(cwd or Path("."), rev)
 
+    def tree(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
+        return ledger.tree(cwd or Path("."), rev)
+
 
 def kit_of(repo: Path, **kw: object) -> Kit:
     return Kit(change=RealChange(**kw), cwd=repo, shell=RealShell())  # type: ignore[arg-type]
@@ -82,7 +85,7 @@ def test_a_docs_only_head_runs_the_projects_checks_again(repo: Path) -> None:
 
     def look(head: str) -> str:
         out = verify.repo_checks(ins, kit, head, "")
-        kit.change.add(verify.checks_record(out, kit, "M1", head, ""))
+        kit.change.add(verify.checks_record(out, kit, "M1", head, "", ""))
         return count.read_text()
 
     assert look(first) == look(first) == "x\n"

@@ -145,7 +145,8 @@ def test_the_same_checks_on_the_same_code_run_once_and_other_code_runs_again(
     def record(out: checks.Outcome) -> None:  # what verify.evaluate files after every run
         leg.add({"t": "evidence", "kind": "checks", "result": out.status.upper(),
                  "codeSha": leg.code, "command": "; ".join(out.commands),
-                 "beside": checks.beside(k, head), "knownRed": out.known_red})  # fmt: skip
+                 "tree": leg.code, "selected": out.selected, 
+                 "base": "", "knownRed": out.known_red})  # fmt: skip
 
     first = checks.run_checks(k, head)
     record(first)

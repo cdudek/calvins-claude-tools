@@ -36,11 +36,8 @@ STALE_SUITES = "the suites evidence is not for the candidate code"
 
 
 def reopen_at(missing: list[str]) -> str | None:
-    """Where a refused release PR is reopened: the step that can make the missing receipt. A gate
-    receipt comes from the suites; a verifier PASS only from the reviews (final-verify), where
-    triage sees the failing requirement and an owner's fix-round grant acts."""
-    if any(m.startswith("gate: no gate receipt") for m in missing):
-        return "suites"
+    """Where a refused release PR is reopened: a verifier PASS comes only from the reviews
+    (final-verify), where triage sees the failing requirement and an owner's grant acts."""
     return "reviews" if any(m.startswith("verify: no verifier PASS") for m in missing) else None
 
 
@@ -353,17 +350,27 @@ def proven(recs: Records, req: str, code: str, holdout: str | None) -> bool:
     return standing.requirement(standing.Candidate(recs, code, holdout), req).recorded
 
 
+def gate(
+    recs: Records, ms: Any, scope: str, approved: str, tree: str | None
+) -> dict[str, Any] | None:
+    """The record that every required check is good on this very tree (`gate_run.record_gate`). One
+    of another tree, of a milestone where a release is asked for, of another approved plan or of
+    an older form (it names no tree) is none."""
+    if not tree:
+        return None
+    return latest(recs, "gate", M=ms, scope=scope, approved=approved, tree=tree)
+
+
 def milestone_missing(
     recs: Records, m: dict[str, Any], code: str, holdout: str | None, verify: bool = True
 ) -> list[str]:
-    """The receipts a milestone lacks at this code SHA; empty means integrate may go on."""
+    """The receipts a milestone lacks at this code SHA; empty means integrate may go on, once every
+    check is on record for the tree it merges (`gate.certify`)."""
     ms, tasks = m["id"], m.get("tasks", [])
     outs = [outcome(recs, ms, t["id"]) for t in tasks]
     missing: list[str] = []
     if not tasks or any(o not in SETTLED for o in outs) or not any(o in KEPT for o in outs):
         missing.append("integrity: every task needs a settled outcome and one must be kept")
-    if not latest(recs, "gate", M=ms, codeSha=code):
-        missing.append(f"gate: no gate receipt for {ms} at code {code}")
     # lean cadence: a milestone without an agent verifier is proved at the release's final verify
     gaps = [r for r in kept_requirements(recs, m) if not proven(recs, r, code, holdout)]
     if verify and gaps:
@@ -408,8 +415,6 @@ def release_missing(
         and not security_open(recs, last)
     ):  # the release review is recorded under the last milestone's id
         missing.append(f"security: no security PASS for the release review ({last})")
-    if last and not latest(recs, "gate", M=last, codeSha=code):
-        missing.append(f"gate: no gate receipt for {last} at the release candidate {code}")
     excused = {
         r for m in milestones for r in m.get("covers", []) if r not in kept_requirements(recs, m)
     }

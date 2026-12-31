@@ -25,6 +25,7 @@ class ChangePort(Protocol):
     def add(self, rec: dict[str, Any]) -> dict[str, Any]: ...
 
     def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None: ...
+    def tree(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None: ...
 
     def holdout_digest(self) -> str | None: ...
 
@@ -73,6 +74,9 @@ class Change:
 
     def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
         return ledger.code_sha(cwd or self.repo, rev)
+
+    def tree(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
+        return ledger.tree(cwd or self.repo, rev)
 
     def holdout_digest(self) -> str | None:
         mounted = os.environ.get("FACTORY_HOLDOUTS")  # the folder a verifier is given

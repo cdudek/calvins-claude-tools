@@ -12,7 +12,7 @@ from factory_engine import gate_run
 from factory_engine.stepkit import adr, gate
 from factory_engine.stepkit.fake import FakeChange, FakeShell
 from factory_engine.stepkit.kit import Kit
-from tests.test_stepkit import CHANGE, M1, plan_shell
+from tests.test_stepkit import CHANGE, M1, fake_gate, plan_shell
 
 GOOD = """---
 status: accepted
@@ -87,6 +87,8 @@ class ShowShell:
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
         if "diff" in argv:  # the change touches the ADR
             return 0, PATH
+        if "show" not in argv:
+            return 0, ""
         path = argv[-1].split(":", 1)[1]
         return (0, self.files[path]) if path in self.files else (128, "fatal")
 
@@ -155,7 +157,8 @@ def test_gate_receipt_fails_without_the_adr_and_never_asks_the_gate(
     asked: list[str] = []
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
     monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: asked.append("gate") or {})
-    suites = {"sha": "c0de", "code": 0, "pending": False}
+    suites = {"tree": "c0de", "code": 0, "pending": False}
+    fake_gate(monkeypatch)
     leg = FakeChange()
     shell = ShowShell({CHANGE["planPath"]: PLAN})
     k = Kit(change=leg, cwd=tmp_path, shell=shell, now=lambda: 0.0)

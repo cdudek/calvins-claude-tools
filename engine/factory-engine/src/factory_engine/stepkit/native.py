@@ -76,7 +76,7 @@ from factory_engine.stepkit import (
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
-from factory_engine.stepkit.checks import NOT_CODE, configured, spec_ids
+from factory_engine.stepkit.checks import NOT_CODE, TO_READ, configured, spec_ids
 from factory_engine.stepkit.findings import FIX_TOUCHES, blocks, finding_files, findings_of
 from factory_engine.stepkit.kit import Kit, Shell, write_evidence
 from factory_engine.stepkit.plan import next_requirement
@@ -1619,7 +1619,7 @@ def round_files(
     Without a named path the round falls back to its own milestone's files, and the note says so
     (in the release)."""
     own = {f for t in m.get("tasks", []) for f in t.get("files", [])} | set(built or [])
-    text = str(log).replace(f"{cwd}/", "")
+    text = str(log).split(TO_READ)[0].replace(f"{cwd}/", "")
     named: set[str] = set()
     if milestones:
         seen = {tok.rstrip(".") for tok in PATH_TOKEN.findall(text)}

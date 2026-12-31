@@ -21,6 +21,7 @@ from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.kit import Kit, RealShell
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker
+from tests.conftest import gate_row
 from tests.test_owner_questions import repo  # noqa: F401
 from tests.test_stepkit import CHANGE, _git, accepted, kit
 
@@ -118,7 +119,7 @@ def test_a_waived_requirement_is_not_a_kept_one_and_the_final_check_does_not_ask
 
 
 def test_the_receipts_excuse_a_waived_requirement() -> None:
-    built = [accepted("M13", "T1"), {"t": "gate", "M": "M13", "codeSha": "c0de"},
+    built = [accepted("M13", "T1"), gate_row("M13", "release"),
              {"t": "verify", "req": "req-64", "codeSha": "c0de", "result": "PASS", "digest": "d"}]  # fmt: skip
     ask = ["req-64", "req-65"]
     gaps = receipts.release_missing(built, [MS], ask, "c0de", "d", False)
@@ -217,7 +218,7 @@ def test_the_waiver_answer_lets_release_pr_pass_and_is_never_taken_by_default(
     """Replay on a scratch clone: refusal -> owner waives -> the same receipts check passes."""
     ms = {"id": "M13", "covers": ["req-62", "req-63"],
           "tasks": [{"id": "T1", "covers": ["req-62", "req-63"]}]}  # fmt: skip
-    built = [accepted("M13", "T1"), {"t": "gate", "M": "M13", "codeSha": "c0de"},
+    built = [accepted("M13", "T1"), gate_row("M13", "release"),
              {"t": "verify", "req": "req-62", "codeSha": "c0de", "result": "PASS", "digest": "d"}]  # fmt: skip
     ask = ["req-62", "req-63"]
     store = GitRefStore(repo, "r")

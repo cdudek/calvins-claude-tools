@@ -26,6 +26,7 @@ from factory_engine.stepkit import (
 )
 from factory_engine.stepkit.fake import FakeChange, FakeShell, FakeTasks
 from factory_engine.stepkit.kit import Kit
+from tests.conftest import gate_row
 
 SHA = "a" * 40
 M1: dict[str, Any] = {
@@ -66,14 +67,14 @@ def accepted(ms: str, t: str) -> dict[str, Any]:
 
 def test_suites_pending_records_a_job_with_a_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     pending = gate_run.GateResult(code=3, pending=True)
-    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    fake_gate(monkeypatch)
     monkeypatch.setattr(gate_run, "evaluate", lambda g: pending)
     out = gate.suites_run(doc(), kit(FakeChange()))
     assert out["pending"]["deadline"] == 1000.0 + gate.JOB_WINDOW
     assert out["pending"]["id"].startswith("gate-M1-")
     long = _FakeGate()
     long.plan = {"tests": {"suites": [{"name": "e2e", "cmd": "x", "timeout": 2700}]}}
-    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: long)
+    fake_gate(monkeypatch, long)
     waits = gate.suites_run(doc(), kit(FakeChange()))["pending"]["deadline"]
     assert waits == 1000.0 + 2760  # the plan's own limit, not the default one
     assert gate.suites_eval(doc(out["output"]), kit(FakeChange())) == {"outcome": "pending"}
@@ -88,11 +89,11 @@ def test_a_receipt_is_for_the_code_whose_reviews_were_checked(
         leg.code = "0ther"  # somebody committed while it waited
         return gate_run.GateResult()
 
-    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    fake_gate(monkeypatch)
     monkeypatch.setattr(gate_run, "settle", settle)
     monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: wrote.append(1))
     monkeypatch.setattr(gate, "adr_problems", lambda *a: [])
-    out = gate.receipt_run(doc(suites={"sha": "c0de", "code": 0}), kit(leg))["output"]
+    out = gate.receipt_run(doc(suites={"tree": "c0de", "code": 0}), kit(leg))["output"]
     assert out["code"] is None and out["reopenAt"] == "suites" and not wrote
 
 
@@ -100,7 +101,7 @@ def test_receipt_pending_is_a_poll_of_a_job_not_a_repeat_visit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(gate, "receipt_problems", lambda d, k: [])
-    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    fake_gate(monkeypatch)
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult(code=3, pending=True))
     out = gate.receipt_run(doc(), kit(FakeChange()))
     assert out["pending"]["id"].startswith("gate-M1-")
@@ -111,9 +112,23 @@ class _FakeGate:
     top = Path(".")
     plan: dict[str, Any] = {}
     live: set[Path] = set()
+    mid, scope, approved = "M1", "milestone", "b" * 40
+
+    def __init__(self, leg: FakeChange | None = None) -> None:
+        self.leg = leg or FakeChange()
 
     def code(self, wt: Path) -> str:
-        return "c0de"
+        return self.leg.code
+
+    tree = code
+
+
+def fake_gate(monkeypatch: pytest.MonkeyPatch, g: _FakeGate | None = None) -> None:
+    """A gate with no repo below it: its suites are what the test makes `evaluate` say."""
+    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: g or _FakeGate(k.change))
+    monkeypatch.setattr(gate_run, "state", lambda g: {})
+    monkeypatch.setattr(gate_run, "repin_to_cut", lambda g, st: None)
+    monkeypatch.setattr(gate_run, "suites_of", lambda g: [])
 
 
 def test_suites_eval_routes_every_state_of_the_gate() -> None:
@@ -144,11 +159,11 @@ def test_receipt_needs_suites_and_security_on_the_candidate_sha(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asked: list[str] = []
-    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    fake_gate(monkeypatch)
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
     monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: asked.append("gate") or {})
     risky = {**M1, "risky": True}
-    suites = {"sha": "c0de", "code": 0, "pending": False}
+    suites = {"tree": "c0de", "code": 0, "pending": False}
     sec = {"t": "verify", "req": "security", "codeSha": "c0de", "result": "PASS"}
     leg = FakeChange(recs=[sec])
     k = kit(leg, plan_shell())
@@ -164,7 +179,7 @@ def test_receipt_needs_suites_and_security_on_the_candidate_sha(
     # a milestone's gate (no `milestones` input) needs no security, risky or not
     own = gate.receipt_run(doc(milestone=risky, suites=suites), kit(FakeChange(), plan_shell()))
     assert own["output"]["code"] == 0 and not own["output"]["problems"]
-    other = gate.receipt_run(doc(suites={**suites, "sha": "zzz"}), kit(FakeChange(), plan_shell()))[
+    other = gate.receipt_run(doc(suites={**suites, "tree": "zzz"}), kit(FakeChange(), plan_shell()))[
         "output"
     ]
     assert "suites evidence" in other["problems"][0]
@@ -173,13 +188,13 @@ def test_receipt_needs_suites_and_security_on_the_candidate_sha(
 def test_a_receipt_failure_for_stale_suites_evidence_says_to_reopen_at_the_suites(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    fake_gate(monkeypatch)
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
     monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: {})
-    suites = {"sha": "old", "code": 0, "pending": False}
+    suites = {"tree": "old", "code": 0, "pending": False}
     out = gate.receipt_run(doc(suites=suites), kit(FakeChange(), plan_shell()))["output"]
     assert out["reopenAt"] == "suites" and "suites evidence" in out["problems"][0]
-    fine = gate.receipt_run(doc(suites={**suites, "sha": "c0de"}), kit(FakeChange(), plan_shell()))
+    fine = gate.receipt_run(doc(suites={**suites, "tree": "c0de"}), kit(FakeChange(), plan_shell()))
     assert "reopenAt" not in fine["output"]
 
 
@@ -811,13 +826,11 @@ def test_verifier_eval_retries_a_bad_report_and_records_nothing(tmp_path: Path) 
 def full_ledger(code: str = "c0de", digest: str | None = "d1") -> list[dict[str, Any]]:
     rows = [{"t": "verify", "req": r, "codeSha": code, "result": "PASS", "digest": digest, "M": "M1"}
             for r in ("req-1", "req-2")]  # fmt: skip
-    return [accepted("M1", "T1"), accepted("M1", "T2"), {"t": "gate", "M": "M1", "codeSha": code},
-            *rows]  # fmt: skip
+    return [accepted("M1", "T1"), accepted("M1", "T2"), gate_row(tree=code), *rows]
 
 
 def test_integrate_refuses_each_missing_receipt() -> None:
     cases = {
-        "gate": [r for r in full_ledger() if r["t"] != "gate"],
         "verify": [r for r in full_ledger() if r.get("req") != "req-2"],
         "integrity": [r for r in full_ledger() if r.get("T") != "T2"],
     }
@@ -826,6 +839,27 @@ def test_integrate_refuses_each_missing_receipt() -> None:
         out = publish.integrate_run(doc(milestone=M1), kit(leg))["output"]
         assert out["status"] == "refused", name
         assert any(x.startswith(name) for x in out["missing"]), (name, out)
+
+
+@pytest.mark.parametrize(("code", "merge", "release"), [(1, "moved", "ci-red"),
+                                                        (3, "refused", "refused")])  # fmt: skip
+def test_without_the_record_the_checks_run_and_what_is_not_good_goes_nowhere(
+    monkeypatch: pytest.MonkeyPatch, code: int, merge: str, release: str
+) -> None:
+    fake_gate(monkeypatch)
+    ran = []
+    monkeypatch.setattr(gate_run, "evaluate",
+                        lambda g: ran.append(1) or gate_run.GateResult(code=code))  # fmt: skip
+    for old in ([], [{"t": "gate", "M": "M1", "codeSha": "c0de"}]):  # none, or of the old form
+        recs = [*(r for r in full_release_ledger() if r["t"] != "gate"), *old]
+        sh = FakeShell()
+        k = kit(FakeChange(recs=recs, holdout="d1"), sh)
+        out = publish.integrate_run(doc(milestone=M1, shipping=SHIP), k)["output"]
+        assert out["status"] == merge
+        out = publish.release_pr_run(release_doc(), k)["output"]
+        assert out["status"] == release and out.get("reopenAt") == (code == 3 and "suites" or None)
+        assert not [c for c in sh.calls if c[:2] == ["git", "push"] or c[:3] == ["gh", "pr", "create"]]
+    assert len(ran) == 4
 
 
 def test_a_requirement_whose_work_was_dropped_is_excused() -> None:
@@ -864,16 +898,11 @@ def test_release_pr_refuses_without_receipts_before_pushing() -> None:
     sh = FakeShell()
     leg = FakeChange(recs=[], holdout="d1")
     out = publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
-    assert out["status"] == "refused" and any(m.startswith("gate") for m in out["missing"])
+    assert out["status"] == "refused" and out["missing"]
     assert not any(c[:2] == ["git", "push"] for c in sh.calls)  # only the scope check read git
 
 
-def test_release_pr_refusal_for_a_missing_gate_receipt_says_where_to_reopen() -> None:
-    gateless = [r for r in full_release_ledger() if r["t"] != "gate"]
-    out = publish.release_pr_run(
-        release_doc(), kit(FakeChange(recs=gateless, holdout="d1"), FakeShell())
-    )
-    assert out["output"]["status"] == "refused" and out["output"]["reopenAt"] == "suites"
+def test_release_pr_refusal_for_a_missing_pass_says_where_to_reopen() -> None:
     unverified = [r for r in full_release_ledger() if r["t"] != "verify"]
     out = publish.release_pr_run(
         release_doc(), kit(FakeChange(recs=unverified, holdout="d1"), FakeShell())
@@ -883,7 +912,7 @@ def test_release_pr_refusal_for_a_missing_gate_receipt_says_where_to_reopen() ->
 
 
 def full_release_ledger() -> list[dict[str, Any]]:
-    return [*full_ledger(), {"t": "merged", "kind": "milestone", "M": "M1"}]
+    return [*full_ledger(), gate_row(scope="release"), {"t": "merged", "kind": "milestone", "M": "M1"}]
 
 
 # ---- the small steps ----

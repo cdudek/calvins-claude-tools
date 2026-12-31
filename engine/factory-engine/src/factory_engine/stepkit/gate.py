@@ -28,6 +28,7 @@ from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 
 JOB_WINDOW = 960.0  # one detached suite has a 900 s limit, or the plan's own
 CHECKS = "the project's checks"
+SAID = {"PASS": "passed", "FAIL": "failed", "UNCHECKED": "not run", "SKIPPED": "not run"}
 PENDING = 3  # the gate's code while a detached run is live
 
 
@@ -37,46 +38,61 @@ def window(g: gate_run.Gate) -> float:
     return max([JOB_WINDOW, *(t + 60.0 for t in limits)])
 
 
-def cheap_first(doc: dict[str, Any], kit: Kit, g: gate_run.Gate) -> dict[str, Any] | None:
-    """The step's answer when the project's own checks fail on this candidate: no suite starts.
-    None when they pass, or when the repo names none (the verifier's step judges that)."""
-    ins = inputs(doc)
-    if ins.get("release"):
+def look(doc: dict[str, Any], kit: Kit, g: gate_run.Gate) -> dict[str, Any]:
+    """Every required check on the commit that is checked out, the project's own before any suite:
+    when those fail, no suite starts. `log` says why it is red."""
+    ins, rc_head = inputs(doc), kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
+    head = rc_head[1].strip() if rc_head[0] == 0 else "HEAD"
+    if g.scope == "release":
         ins["scope"] = "final"  # there a change of documentation alone skips them
-    rc, head = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
-    # a flow frozen by an older engine does not hand it over: the approved plan has it
-    setup = str(ins["setup"] or "") if "setup" in ins else setup_command(g.plan)
-    head = head.strip() if rc == 0 else "HEAD"
-    out = verify.repo_checks(ins, kit, head, setup)
-    if out.ok:
-        if out.ran and out.status == "pass":
-            kit.change.add(verify.checks_record(out, kit, milestone_of(doc)["id"], head, setup))
-        return None
-    states = {CHECKS: "failed", **{str(s["name"]): "not run" for s in gate_run.suites_of(g)}}
-    said = {"code": 1, "failed": ["checks"], "pending": False, "environment": out.env,
-            "sha": g.code(g.top), "checks": states}  # fmt: skip
-    return result(output=said, log=f"{told.CHECKS_FAILED} {out.tails()}")
+    # before any check: a repair that finds the target moved asks for a new look and builds nothing
+    gate_run.repin_to_cut(g, gate_run.state(g))
+    setup, base = setup_command(g.plan), str((ins.get("change") or {}).get("approved") or "")
+    own = verify.repo_checks(ins, kit, head, setup)
+    result_ = own.status.upper() if own.ran else "SKIPPED"
+    out = {"code": 1, "failed": ["checks"], "pending": False, "environment": own.env,
+           "sha": g.code(g.top), "tree": g.tree(g.top), "commit": head,
+           "repo": {"commands": own.selected, "result": result_, "knownRed": own.known_red},
+           "checks": {str(s["name"]): "not run" for s in gate_run.suites_of(g)},
+           "log": f"{told.CHECKS_FAILED} {own.said()}", "items": []}  # fmt: skip
+    if not own.ok:
+        return out
+    if result_ == "PASS":
+        kit.change.add(verify.checks_record(own, kit, g.mid, head, setup, base))
+    r = gate_run.settle(g)
+    return {**out, "code": r.code, "failed": r.failed, "pending": r.pending,
+            "environment": r.environment, "checks": r.checks, "items": r.items,
+            "log": "\n".join(r.lines[-40:])}  # fmt: skip
+
+
+def certify(doc: dict[str, Any], kit: Kit, again: bool = False) -> dict[str, Any]:
+    """What `look` found, with the record of it under `gate` when all is good and the checkout is
+    still where it was. A record of this very tree is read, not made again (`again`: it is): so
+    whoever merges or publishes can ask, and a tree nobody checked, or a record of an older form,
+    means that the checks run."""
+    g = gate_run.Gate.from_doc(doc, kit)
+    tree = g.tree(g.top)
+    if not again and (row := receipts.gate(kit.change.records(), g.mid, g.scope, g.approved, tree)):
+        return {"code": 0, "gate": row}
+    out = look(doc, kit, g)
+    if out["code"] == 0 and not out["failed"] and tree and out["tree"] == tree == g.tree(g.top):
+        out["gate"] = gate_run.record_gate(g, out["commit"], out)
+    return out
+
+
+def _pending(g: gate_run.Gate, kit: Kit, ms: Any) -> dict[str, Any]:
+    sha = g.code(g.top)
+    return {"id": f"gate-{ms}-{(sha or 'head')[:12]}", "deadline": kit.now() + window(g)}
 
 
 def suites_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    m = milestone_of(doc)
     g = gate_run.Gate.from_doc(doc, kit)
-    if stopped := cheap_first(doc, kit, g):
-        return stopped
-    r = gate_run.settle(g)
-    sha = g.code(g.top)
-    out = {
-        "code": r.code,
-        "failed": r.failed,
-        "pending": r.pending,
-        "environment": r.environment,
-        "sha": sha,
-        "checks": r.checks,
-    }
-    job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + window(g)}
-    log = "\n".join(r.lines[-40:])
-    live = r.pending and not set(r.failed) - {"tests"}  # no job outlives a non-suite failure
-    return result(output=out, log=log, pending=job if live else None, items=r.items or None)
+    out = look(doc, kit, g)
+    log, items = out.pop("log"), out.pop("items")
+    out["checks"] = {CHECKS: SAID[out["repo"]["result"]], **out["checks"]}
+    live = out["pending"] and not set(out["failed"]) - {"tests"}  # else no job is worth a wait
+    job = _pending(g, kit, milestone_of(doc)["id"]) if live else None
+    return result(output=out, log=log, pending=job, items=items or None)
 
 
 def suites_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -101,7 +117,8 @@ def receipt_problems(doc: dict[str, Any], kit: Kit) -> list[str]:
     sha = kit.change.code_sha("HEAD", kit.cwd)
     suites = ins.get("suites") or {}
     problems = []
-    if suites.get("sha") != sha or suites.get("pending") or suites.get("code") not in (0, 1):
+    good = suites.get("code") == 0 and not suites.get("failed") and not suites.get("pending")
+    if not good or suites.get("tree") != kit.change.tree("HEAD", kit.cwd):
         problems.append(f"{receipts.STALE_SUITES} {sha}")
     if receipts.needs_security(list(ins.get("milestones") or [])):  # the release only
         rows = [
@@ -130,21 +147,16 @@ def receipt_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if any(p.startswith(receipts.STALE_SUITES) for p in problems):
             out["reopenAt"] = "suites"  # only a fresh suites run on this code can answer it
         return result(output=out, log="; ".join(problems))
-    g = gate_run.Gate.from_doc(doc, kit)
-    r = gate_run.settle(g)  # the suites are checkpointed: this reads, it does not run
-    if r.code == 0 and (moved := receipt_problems(doc, kit)):  # the checkout moved meanwhile
+    got = certify(doc, kit, again=True)  # every result is on record: this reads, it does not run
+    if got["code"] == 0 and "gate" not in got:  # the checkout moved meanwhile
+        moved = [f"{receipts.STALE_SUITES} {kit.change.code_sha('HEAD', kit.cwd)}"]
         return result(
             output={"code": None, "problems": moved, "reopenAt": "suites"}, log="; ".join(moved)
         )
-    if r.code == 0:
-        gate_run.record_gate(g, r.checks)
     # a suite still running is a poll of its job, not a repeat visit the loop guard counts
-    m, sha = milestone_of(doc), g.code(g.top)
-    job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + window(g)}
-    return result(
-        output={"code": r.code, "problems": []}, log="\n".join(r.lines[-30:]),
-        pending=job if r.code == PENDING else None,
-    )  # fmt: skip
+    g = gate_run.Gate.from_doc(doc, kit)
+    job = _pending(g, kit, milestone_of(doc)["id"]) if got["code"] == PENDING else None
+    return result(output={"code": got["code"], "problems": []}, log=got.get("log"), pending=job)
 
 
 def receipt_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

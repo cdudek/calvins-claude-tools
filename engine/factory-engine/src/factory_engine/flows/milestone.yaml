@@ -40,7 +40,7 @@ steps:
     next: { tiered: suites }
   - id: suites
     uses: gate-suites          # candidate vs base, detached job, checkpointed
-    with: { <<: &built { change: plan.change, milestone: steps.build.output.milestone }, setup: plan.setup }   # setup: for the cheap checks, which run before any suite
+    with: &built { change: plan.change, milestone: steps.build.output.milestone }
     next: { passed: gate, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix

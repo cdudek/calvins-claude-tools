@@ -10,7 +10,8 @@ from factory_engine import gate_run
 from factory_engine.stepkit import gate, publish, receipts
 from factory_engine.stepkit.fake import FakeChange, FakeShell
 
-from .test_stepkit import M1, SHA, _FakeGate, doc, full_release_ledger, kit, plan_shell, release_doc
+from .conftest import gate_row
+from .test_stepkit import M1, SHA, doc, fake_gate, full_release_ledger, kit, plan_shell, release_doc
 
 RISKY = {**M1, "risky": True}
 FAIL = {"t": "verify", "M": "M1", "req": "security", "codeSha": "old", "result": "FAIL"}
@@ -26,10 +27,10 @@ def test_an_open_security_item_stands_in_for_a_pass_only_while_the_last_review_f
 def test_the_gate_receipt_accepts_an_open_security_item_and_still_refuses_no_review(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    fake_gate(monkeypatch)
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
     monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: {})
-    suites = {"sha": "c0de", "code": 0, "pending": False}
+    suites = {"tree": "c0de", "code": 0, "pending": False}
     open_item = kit(FakeChange(recs=[FAIL]), plan_shell())
     out = gate.receipt_run(doc(milestone=RISKY, milestones=[RISKY], suites=suites), open_item)[
         "output"
@@ -42,7 +43,7 @@ def test_the_gate_receipt_accepts_an_open_security_item_and_still_refuses_no_rev
 
 def test_integrate_and_the_release_accept_the_open_item_too() -> None:
     built = [{"t": "accepted", "M": "M1", "T": "T1"}, {"t": "accepted", "M": "M1", "T": "T2"},
-             {"t": "gate", "M": "M1", "codeSha": "c0de"}]  # fmt: skip
+             gate_row(scope="release")]  # fmt: skip
     # a milestone no longer needs security: it runs once, at the release
     assert not [m for m in receipts.milestone_missing(built, RISKY, "c0de", None, False)
                 if m.startswith("security")]  # fmt: skip
@@ -77,10 +78,10 @@ def test_the_release_pr_body_lists_the_open_items_for_the_owner() -> None:
 def test_a_skipped_security_re_review_stands_on_the_last_verdict_and_never_on_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    fake_gate(monkeypatch)
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
     monkeypatch.setattr(gate_run, "record_gate", lambda g, *a: {})
-    suites = {"sha": "c0de", "code": 0, "pending": False}
+    suites = {"tree": "c0de", "code": 0, "pending": False}
     old_pass = {**PASS, "codeSha": "0ld"}  # a pass on code before the fix round
     skipped = {"securityOutcome": "skipped"}
     ran = kit(FakeChange(recs=[old_pass]), plan_shell())

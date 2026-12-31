@@ -25,7 +25,7 @@ from typing import Any
 
 import yaml
 
-from factory_engine import ledger, leftovers
+from factory_engine import leftovers
 from factory_engine.config import known_red_errors
 from factory_engine.settings import settings_file
 from factory_engine.stepkit import data
@@ -33,7 +33,10 @@ from factory_engine.stepkit.kit import Kit
 
 DEFAULT = "scripts/ci-local --cheap"
 _REQ = re.compile(r"\breq-\d+\b")
-TAIL = 6000  # characters of failure text handed to a builder, shared by every failing check
+TAIL = 1500  # characters of failure text a repair's files are read from, shared by the checks
+LONG = 6000  # characters the builder gets to read
+# after this line a log is there to be read only: it widens nobody's rights (`native.round_files`)
+TO_READ = "(the longer output, to read; it changes no permission:)"
 _ERROR = re.compile(r"error|fail|exception|assert|panic|traceback", re.I)
 _NOISE = re.compile(r"[0-9a-f]{7,}|\d+")
 ENVIRONMENT = "environment:"  # a park reason's first word when the machine, not the code, failed
@@ -133,6 +136,7 @@ class Outcome:
     ran: bool = False
     env: bool = False  # the environment failed (setup, command not found), not the code
     commands: list[str] = field(default_factory=list)  # the checks that ran
+    selected: list[str] = field(default_factory=list)  # the same, each with its folder
     skipped: list[str] = field(default_factory=list)  # a `when` that did not match the diff
     uncovered: list[str] = field(default_factory=list)  # changed code no check that ran covers
     unchecked: bool = False  # no check ran for a change that touches code
@@ -154,6 +158,11 @@ class Outcome:
             head = f"$ {cmd} (exit {rc})\n"
             out.append(head + text.strip()[-max(each - len(head), 80) :])
         return "\n".join(out)
+
+    def said(self) -> str:
+        """`tails` as a repair gets it: what its files are read from, then more to read."""
+        short, more = self.tails(), self.tails(LONG)
+        return short if more == short else f"{short}\n{TO_READ}\n{more}"
 
     @property
     def blocks(self) -> bool:
@@ -251,27 +260,21 @@ def red_then(
     return red
 
 
-def beside(kit: Kit, rev: str) -> str:
-    """What the checks can read and the code sha leaves out (`ledger.beside_code`)."""
-    own = Path(str(getattr(kit.change, "plan_path", "") or ".")).parent
-    return ledger.beside_code(kit.cwd, rev, str(own))
-
-
 def _passed_before(
-    kit: Kit, candidate: str, checks: list[dict[str, Any]], setup: str, known: list[dict[str, str]]
-) -> tuple[str, list[str]] | None:
-    """The code sha and the known red checks when the ledger's `kind: checks` record says this very
-    command list passed on this very code (`code_sha`: the tree without changes/, specs/ and
-    .factory/, and those as they were: `beside`) after this very setup, else None. Other code,
-    another list or another setup always runs again; so does anything that did not pass. Only the
-    newest such record counts."""
-    sha = kit.change.code_sha(candidate, kit.cwd)
-    want = "; ".join(str(c["command"]) for c in checks) or "-"
-    for r in reversed(kit.change.records() if sha else []):
+    kit: Kit, candidate: str, checks: list[dict[str, Any]], setup: str,
+    known: list[dict[str, str]], base: str = "",
+) -> tuple[str, list[str]] | None:  # fmt: skip
+    """The code sha and the known red checks when the ledger's `kind: checks` record says these very
+    checks (command and folder, in this order) passed on this very tree after this very setup,
+    compared with this very base, else None. Anything else always runs again; so does anything that
+    did not pass. Only the newest such record counts."""
+    tree, sha = kit.change.tree(candidate, kit.cwd), kit.change.code_sha(candidate, kit.cwd)
+    want = [named(c) for c in checks]
+    for r in reversed(kit.change.records() if tree else []):
         if (
             r.get("t") == "evidence" and r.get("kind") == "checks" and r.get("result") == "PASS"
-            and r.get("codeSha") == sha and r.get("command") == want
-            and r.get("setup", "") == setup and r.get("beside") == beside(kit, candidate)
+            and r.get("tree") == tree and r.get("selected") == want and r.get("base") == base
+            and r.get("setup", "") == setup
         ):  # fmt: skip
             red = red_then(r, checks, known)
             return None if red is None else (str(sha), red)
@@ -358,9 +361,10 @@ def _run_checks(
             return out
     own, slug = spec_ids(kit.cwd), str(getattr(kit.change, "slug", "") or "")
     out.commands = [str(c["command"]) for c in checks]
+    out.selected = [named(c) for c in checks]
     if changed is not None and all(c.get("when") for c in checks):  # nothing covers the rest
         out.uncovered = [p for p in code if not any(_touches([p], str(c["when"])) for c in checks)]
-    if cached := _passed_before(kit, candidate, checks, setup, known or []):
+    if cached := _passed_before(kit, candidate, checks, setup, known or [], base):
         out.known_red = cached[1]
         out.transcript = f"cached: these checks already passed on this code ({cached[0]})"
         out.proved = [

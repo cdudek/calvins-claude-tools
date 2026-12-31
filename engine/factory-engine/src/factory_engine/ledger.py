@@ -190,14 +190,10 @@ def code_sha(repo: Path, rev: str) -> str | None:
     return _git(repo, "mktree", input="".join(f"{ln}\n" for ln in keep)).stdout.strip() or None
 
 
-def beside_code(repo: Path, rev: str, own: str = "") -> str:
-    """What `code_sha` leaves out, as one value: specs/, .factory/, plan.md and the change folders
-    but the run's `own` (its log and evidence). A check can read these, so its result is used again
-    only while they are the same too."""
-    top = _git(repo, "ls-tree", rev, "--", "specs", ".factory", "plan.md").stdout
-    changes = _git(repo, "ls-tree", rev, "--", "changes/").stdout
-    own = own.strip("/")
-    return digest(*(ln for ln in (top + changes).splitlines() if ln.split("\t", 1)[-1] != own))
+def tree(repo: Path, rev: str) -> str | None:
+    """The whole tree of `rev`: what a check can read of the commit. None if rev is unknown."""
+    p = _git(repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{tree}}")
+    return p.stdout.strip() or None
 
 
 def digest(*parts: object) -> str:

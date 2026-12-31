@@ -13,6 +13,7 @@ from factory_engine.config import DEFAULT_RISK, load_cadence
 from factory_engine.schema import SchemaError
 from factory_engine.stepkit import publish, receipts, verify
 from factory_engine.stepkit.fake import FakeChange, FakeShell
+from tests.conftest import gate_row
 
 from .test_flows import PLAN, SHIPPED_OK, run
 from .test_stepkit import M1, SHA, doc, kit, request
@@ -81,7 +82,7 @@ def test_a_lean_milestone_is_proved_by_its_checks_in_code_and_a_failing_check_is
 def test_integrate_wants_a_verifier_receipt_only_where_a_verifier_ran() -> None:
     recs = [
         {"t": "accepted", "M": "M1", "T": "T1"}, {"t": "accepted", "M": "M1", "T": "T2"},
-        {"t": "gate", "M": "M1", "codeSha": "c0de"},
+        gate_row(),
     ]  # fmt: skip
     assert receipts.verify_runs(LOW) is False
     assert receipts.verify_runs(HIGH) and receipts.verify_runs({**LOW, "cadence": "full"})
@@ -126,9 +127,9 @@ def test_a_same_code_sync_reuses_the_gate_receipt_under_lean_and_regates_under_f
 def test_a_candidate_with_failing_suites_never_ships_under_lean() -> None:
     rec, path = run("release", {**REL, "suites": ["failed"], "fix-suites": ["exhausted"]}, **LEAN)
     assert rec.status == "park" and "release-pr" not in path
-    # and the publisher refuses without a gate receipt at the candidate's code
-    missing = receipts.release_missing([], [M1], [], "c0de", None, False)
-    assert any(m.startswith("gate:") for m in missing)
+    # and a milestone's record, or one of other code, is none for the release: the checks run again
+    for row in (gate_row(), gate_row(scope="release", tree="0ld")):
+        assert receipts.gate([row], "M1", "release", "b" * 40, "c0de") is None
 
 
 def test_the_release_candidate_needs_a_pass_for_every_requirement_whatever_the_cadence() -> None:
@@ -153,7 +154,7 @@ def test_the_walk_plan_is_full_for_the_existing_flow_tests() -> None:
 def _empty_run() -> list[dict[str, Any]]:
     return [
         {"t": "nochange", "M": "M1", "T": "T1"}, {"t": "nochange", "M": "M1", "T": "T2"},
-        {"t": "gate", "M": "M1", "codeSha": "c0de"},
+        gate_row(),
     ]  # fmt: skip
 
 

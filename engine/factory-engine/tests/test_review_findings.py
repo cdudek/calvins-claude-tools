@@ -21,6 +21,7 @@ from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.native import same_refusal
 from factory_engine.store import GitRefStore
 from factory_engine.tasks import TEST_EDIT_REQUEST
+from tests.conftest import gate_row
 from tests.test_child_lease import stub_sleep
 from tests.test_met_milestone import NoPr, released
 from tests.test_publish import real_kit
@@ -280,7 +281,7 @@ def test_a_release_with_everything_already_on_base_hands_off(tmp_path: Path, ear
             {"t": "merged", "kind": "empty" if i == "M1" else "pr", "M": i},
         ]
     recs += [
-        {"t": "gate", "M": "M1", "codeSha": "c0de"},
+        gate_row(scope="release"),
         {"t": "verify", "req": "req-1", "codeSha": "c0de", "result": "PASS", "digest": "d1",
          "M": "M1"},
     ]  # fmt: skip

@@ -1,12 +1,13 @@
 """Failed checks first, the cheap ones before all, a fair line in which nobody waits for itself, and
-one repeat for a failure the machine caused. Each rule has a test for the way it could turn a red
-check green."""
+one repeat for a suite whose sides cannot be compared. Each rule has a test for the way it could
+turn a red check green."""
 
 from __future__ import annotations
 
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -16,16 +17,21 @@ from typing import Any
 
 import pytest
 
-from factory_engine import gate_run, new_check, turn
+from factory_engine import cli_go, gate_run, new_check, turn
+from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.progress import milestone_comment
 from factory_engine.record import RunRecord
 from factory_engine.runs import line
-from factory_engine.stepkit import gate, publish
+from factory_engine.stepkit import checks, gate, native, publish, verify
 from factory_engine.stepkit.kit import RealShell
 from tests.test_gate_run import Fixture, git, suite, wait_for
 
 PY = sys.executable
 HEAVY = f"{PY} -m factory_engine.cli heavy --wait 60 --"
+FROZEN_BY_53 = {
+    "milestone": "b3bed0d29c8749c3437615eeae47110c6089c64cd1e599c71d4517515951d59d",
+    "release": "bd42ab0a3b2f066f10abd10776437466b10db45a4bb288ae2d65581cfee8c085",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +39,6 @@ def _place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src = str(Path(gate_run.__file__).resolve().parents[1])
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([src, os.environ.get("PYTHONPATH", "")]))
     monkeypatch.setenv("FACTORY_HEAVY_LOCK", str(tmp_path / "cache" / "heavy.lock"))
-    monkeypatch.setenv("FACTORY_LOAD_POLL", "0.05")
     monkeypatch.setattr(gate_run, "LOOKS", (0.05, 0.2))
 
 
@@ -83,19 +88,15 @@ def test_after_a_repair_the_failed_check_runs_first_and_the_others_only_when_it_
     assert names[0] == "b" and sorted(names) == ["a", "b", "c"]
 
 
-def test_a_result_is_not_used_again_when_a_spec_or_the_settings_changed(tmp_path: Path) -> None:
+def test_a_result_is_not_used_again_when_any_file_of_the_commit_changed(tmp_path: Path) -> None:
     f = Fixture(tmp_path, [counted("a", "true", tmp_path)])
     f.commit("b.txt")
     assert gate_run.settle(f.gate()).code == 0 and ran(tmp_path) == ["a"]
-    (f.repo / "changes/x/log.md").write_text("the run's own log\n")
-    git(f.repo, "add", "-A")
-    git(f.repo, "commit", "-qm", "log")
     assert gate_run.settle(f.gate()).code == 0 and ran(tmp_path) == []
-    for name in ("specs/s.md", "changes/other/plan.md"):
-        (f.repo / name).parent.mkdir(parents=True)
-        (f.repo / name).write_text("new\n")
-        git(f.repo, "add", "-A")
-        git(f.repo, "commit", "-qm", name)
+    # code_sha leaves all of these out, the change's own requirement too
+    for name in ("specs/s.md", "changes/other/plan.md", "changes/x/delta.md"):
+        (f.repo / name).parent.mkdir(parents=True, exist_ok=True)
+        f.commit(name)
         assert gate_run.settle(f.gate()).code == 0 and ran(tmp_path) == ["a"], name
 
 
@@ -107,10 +108,14 @@ def test_what_did_not_run_is_said_in_status_and_pull_request() -> None:
     assert "not run: c" in text and "repeated: d" in text
     text = milestone_comment("M1", {}, rec, {}, RunRecord(run_id="r", flow="change"), "now")
     assert "**Suites:** a passed; b failed; c not run; d passed (repeated: its limit)" in text
-    rows = [{"t": "gate", "M": "M1", "codeSha": "c0de", "checks": said}]
-    lines = publish.proof_lines(rows, [], "c0de")
-    assert "- **Suite c:** not run" in lines and "- **Suite d:** " + said["d"] in lines
-    assert publish.proof_lines(rows, [], "other") == []
+    row = {"commit": "a" * 40, "target": "b" * 40,
+           "repo": {"commands": ["lint"], "result": "PASS", "knownRed": []},
+           "suites": {"d": {"cmd": "x", "result": said["d"]},
+                      "e": {"cmd": "y", "result": "not run"}}}  # fmt: skip
+    lines = publish.proof_lines([], [], "c0de", gate=row)
+    assert "- **Suite e:** not run" in lines and "- **Suite d:** " + said["d"] in lines
+    assert "- **Repo checks:** PASS (lint)" in lines
+    assert f"- **Checked commit:** {'a' * 12}, compared with {'b' * 12}" in lines
 
 
 # ---- 2: the cheap checks before anything heavy ----
@@ -130,6 +135,11 @@ def test_the_cheap_checks_run_before_any_suite_and_their_failure_stops_there(
     assert gate.suites_eval(out, f.kit)["outcome"] == "failed"
     assert "line 1 of the reason" in out["log"] and "line 200 of the reason" in out["log"]
     assert out["output"]["checks"] == {gate.CHECKS: "failed", "a": "not run"}
+    # its receipt is refused, whatever the suites say when they are asked alone
+    doc = {**f.doc, "inputs": {**f.doc["inputs"], "suites": out["output"]}}
+    got = gate.receipt_run(doc, f.kit)["output"]
+    assert got["code"] is None and got["reopenAt"] == "suites" and ran(tmp_path) == []
+    assert not [r for r in f.leg.records() if r["t"] == "gate"]
 
     git(f.repo, "rm", "-q", "BAD")
     git(f.repo, "commit", "-qm", "repair")
@@ -147,7 +157,7 @@ def test_cheap_checks_that_cannot_run_stop_for_the_environment(tmp_path: Path) -
     assert gate.suites_eval(out, f.kit)["outcome"] == "environment" and ran(tmp_path) == []
 
 
-# ---- 3: waiting costs nothing, and nobody waits for itself ----
+# ---- 3: nobody waits for itself ----
 
 
 def job(tmp: Path, name: str, cmd: str, heavy: bool = True, **kw: Any) -> Path:
@@ -191,31 +201,6 @@ def test_only_what_the_holder_started_has_its_turn_and_only_while_it_lasts(
     assert old.returncode == 75
 
 
-def test_a_suites_clock_stands_still_only_while_somebody_else_has_the_turn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    other = subprocess.Popen(["sleep", "60"])
-    try:
-        says = "echo $$ {holder} > $FACTORY_WAITS; sleep 3; rm $FACTORY_WAITS"
-        ok = job(tmp_path, "waits", says.format(holder=other.pid), timeout=1)
-        assert done(ok)["timedOut"] is False
-        # it says it waits, and nobody but itself has the turn: it is running
-        assert done(job(tmp_path, "alone", says.format(holder=""), timeout=1))["timedOut"] is True
-        assert done(job(tmp_path, "itself", says.format(holder="$$"), timeout=1))["timedOut"]
-        # the standing still has an end of its own
-        waits = tmp_path / "w"
-        waits.write_text(f"{other.pid} {other.pid}")
-        clock = gate_run.Clock(100, waits)
-        monkeypatch.setattr(gate_run, "WAIT_LIMIT", 50)
-        for _ in range(3):
-            clock.last -= 40
-            clock.tick(0)
-        assert clock.waited >= 80 and clock.left < 61
-    finally:
-        other.kill()
-        other.wait()
-
-
 # ---- 4: a fair line ----
 
 
@@ -238,6 +223,38 @@ def test_the_line_goes_by_the_time_of_asking_and_a_dead_one_loses_its_place(
     assert all(done(j)["rc"] == 0 for j in jobs)
     assert ran(tmp_path) == [f"j{i}" for i in range(5)]
     assert not list(line_.glob("*-*"))
+
+
+def test_a_stopped_one_is_passed_over_and_has_its_place_again_when_it_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    monkeypatch.setattr(gate_run, "STILL", 1.0)
+    lock = gate_run.heavy_lock()
+    lock.parent.mkdir(parents=True)
+    with gate_run.heavy_slot(tmp_path, "now"):
+        still = subprocess.Popen(["sh", "-c", f"{HEAVY} true"], start_new_session=True)
+        assert wait_for(lambda: list(lock.with_name(lock.name + ".line").glob("*-*")) != [])
+        os.killpg(still.pid, signal.SIGSTOP)
+    try:
+        place = gate_run.Place(lock, time.time())
+        assert not place.first()  # it has only just looked
+        assert wait_for(place.first)
+        place.leave()
+    finally:
+        os.killpg(still.pid, signal.SIGCONT)
+    assert still.wait(30) == 0
+
+
+def test_what_a_turn_started_and_left_running_never_overlaps_another_turns_job(
+    tmp_path: Path,
+) -> None:
+    gate_run.heavy_lock().parent.mkdir(parents=True)
+    inner = f"{HEAVY} sh -c 'echo in >> {tmp_path}/ran; sleep 2; echo out >> {tmp_path}/ran'"
+    code = f"import subprocess; subprocess.Popen(['sh', '-c', {inner!r}], start_new_session=True)"
+    outer = f"{PY} -c {shlex.quote(code)}; until [ -e {tmp_path}/ran ]; do sleep 0.05; done"
+    subprocess.run(["sh", "-c", f"{HEAVY} sh -c {shlex.quote(outer)}"], check=True)
+    assert done(job(tmp_path, "other", "echo other >> ran"))["rc"] == 0
+    assert ran(tmp_path) == ["in", "out", "other"]
 
 
 # ---- 5: a check the base does not know ----
@@ -295,7 +312,7 @@ def test_what_is_new_is_read_from_the_files_alone(tmp_path: Path) -> None:
         assert why(known) == "", known
 
 
-# ---- 6: one repeat for what the machine caused ----
+# ---- 6: one repeat for a suite in the whole run, and it is named ----
 
 SLOW_ONCE = "if [ ! -e {t}/{m} ]; then touch {t}/{m}; sleep 20; fi"
 
@@ -304,61 +321,137 @@ def limited(cmd: str, name: str = "slow") -> dict[str, Any]:
     return {"name": name, "cmd": cmd, "timeout": 2}
 
 
-def test_a_time_limit_is_repeated_once_and_shown(tmp_path: Path) -> None:
+def test_a_time_limit_is_repeated_once_in_the_whole_run_and_named(tmp_path: Path) -> None:
     f = Fixture(tmp_path, [limited(SLOW_ONCE.format(t=tmp_path, m="$(git rev-parse HEAD)"))])
     f.commit("b.txt")
-    res = gate_run.settle(f.gate())
     why = "passed (repeated: its limit of 2 s ran out)"
-    assert res.code == 0 and res.checks == {"slow": why}
+    assert gate_run.settle(f.gate()).checks == {"slow": why}
     assert gate_run.settle(f.gate()).checks == {"slow": why}  # also when it is read again
-    assert gate_run.record_gate(f.gate(), res.checks)["checks"] == {"slow": why}
 
-    f.commit("c.txt")  # green only on repeat for the second time in this run: a finding
-    res = gate_run.settle(f.gate())
-    assert res.code == 1 and "green only when repeated, twice in this run" in res.lines[0]
-    assert gate_run.settle(f.gate()).code == 1  # it stays one
-    f.leg.add({"t": "resume", "M": "M1"})  # also after the owner's resume on the same code
-    assert gate_run.settle(f.gate()).code == 1
-
-
-def test_a_repeated_pass_is_still_shown_as_one_after_a_resume(tmp_path: Path) -> None:
-    f = Fixture(tmp_path, [limited(SLOW_ONCE.format(t=tmp_path, m="m"))])
-    f.commit("b.txt")
-    while gate_run.evaluate(f.gate()).pending and not list(tmp_path.glob("m")):
-        f.wait_jobs()
-    f.wait_jobs()
-    gate_run.evaluate(f.gate())  # the limit is on record and the repeat was asked for
+    f.commit("c.txt")  # the second time in this run: no repeat, in another milestone or not
+    f.doc["inputs"]["milestone"] = {**f.doc["inputs"]["milestone"], "id": "M2"}
+    (f.repo / ".factory/state/M2.json").write_text((f.repo / ".factory/state/M1.json").read_text())
     f.leg.add({"t": "resume", "M": "M1"})
-    f.wait_jobs()
     res = gate_run.settle(f.gate())
-    assert res.code == 0 and "repeated" in res.checks["slow"]
+    assert res.code == 1 and res.checks == {"slow": "failed"}
 
 
-def test_the_second_time_limit_counts_and_gets_no_third_run(tmp_path: Path) -> None:
-    f = Fixture(tmp_path, [limited(f"echo slow >> {tmp_path}/ran; sleep 20")])
+def test_no_side_runs_a_third_time_whatever_the_reasons(tmp_path: Path) -> None:
+    # the candidate has no readable names, the base runs into its limit: one repeat for both
+    f = Fixture(tmp_path, [limited(f"if [ -e b.txt ]; then echo cand >> {tmp_path}/ran; exit 1; fi;"
+                                   f" echo base >> {tmp_path}/ran; sleep 20")])  # fmt: skip
     f.commit("b.txt")
     res = gate_run.settle(f.gate())
-    assert res.code == 1 and "its limit of 2 s ran out twice" in res.lines[0]
-    assert ran(tmp_path) == ["slow", "slow"]
+    assert res.code == 1 and "repeated: " in res.lines[-1]
+    assert sorted(ran(tmp_path)) == ["base", "base", "cand", "cand"]
 
 
-def test_critical_memory_pressure_earns_a_repeat_and_a_high_load_does_not(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+# ---- one record for merging and publishing ----
+
+
+def checked(f: Fixture, line: str) -> dict[str, Any]:
+    (f.repo / ".factory/factory.yaml").write_text(json.dumps({"checks": [{"command": line}]}))
+    git(f.repo, "add", "-fA", ".factory/factory.yaml")
+    git(f.repo, "commit", "-qm", f"checks: {line}")
+    return {"inputs": {**f.doc["inputs"]}}
+
+
+def test_the_record_names_commit_base_checks_and_results_and_holds_for_that_tree_only(
+    tmp_path: Path,
 ) -> None:
-    level = tmp_path / "pressure"
-    level.write_text("normal")
-    monkeypatch.setenv("FACTORY_PRESSURE_FILE", str(level))
-    monkeypatch.setenv("FACTORY_PRESSURE_POLL", "0.05")
-    press = f"echo critical > {level}; sleep 1.5; echo normal > {level}; {red('x')}"
-    f = Fixture(tmp_path, [counted("a", f"if [ -e b.txt ]; then {press}; fi", tmp_path)])
-    f.commit("b.txt")
-    assert gate_run.settle(f.gate()).code == 1
-    assert ran(tmp_path) == ["a", "a", "a"]  # twice here, then the base
+    f = Fixture(tmp_path, [counted("a", "true", tmp_path)])
+    doc = checked(f, "true")
+    got = gate.certify(doc, f.kit)["gate"]
+    assert got["commit"] == git(f.repo, "rev-parse", "HEAD") and got["target"] == f.target
+    assert got["repo"] == {"commands": ["true"], "result": "PASS", "knownRed": []}
+    assert got["suites"]["a"]["result"] == "passed" and ran(tmp_path) == ["a"]
+    assert gate.certify(doc, f.kit)["gate"]["n"] == got["n"] and ran(tmp_path) == []  # read
+    # the settings alone make a check red: the code sha is the same, the record is not used
+    assert "gate" not in gate.certify(checked(f, "false"), f.kit)
 
-    load = gate_run.Load()
-    monkeypatch.setattr(os, "getloadavg", lambda: (900.0, 0.0, 0.0))
-    load.look()
-    assert "load 900" in load.said()["load"] and "pressure" not in load.said()
-    g = f.gate()
-    row = {"suite": "a", "side": "candidate", "result": "FAIL", **load.said()}
-    assert gate_run.repeat_once(g, row, 900) is False
+
+def test_a_record_of_the_old_form_means_the_checks_run_again(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [counted("a", "true", tmp_path)])
+    doc = checked(f, "true")
+    old = {"t": "gate", "M": "M1", "codeSha": f.leg.code_sha("HEAD", f.repo), "target": f.target}
+    f.leg.add(old)
+    ins = {**doc["inputs"], "shipping": {"integration": "i"}}
+    assert publish.uncertified(f.kit, ins, ins["milestone"], None) is None
+    assert ran(tmp_path) == ["a"] and ins["gate"]["tree"]
+
+
+def test_a_milestones_record_is_not_the_releases_and_the_release_runs_e2e(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [counted("a", "true", tmp_path)], files={
+        "package.json": json.dumps({"scripts": {"test:e2e": f"echo e2e >> {tmp_path}/ran"}})})
+    doc = checked(f, "true")
+    gate.certify(doc, f.kit)
+    assert ran(tmp_path) == ["a"]
+    doc["inputs"]["milestones"] = [doc["inputs"]["milestone"]]
+    got = gate.certify(doc, f.kit)["gate"]  # the very same commit
+    assert got["scope"] == "release" and set(got["suites"]) == {"a", "e2e"}
+    assert ran(tmp_path) == ["e2e"]
+
+
+def test_a_red_check_on_what_would_be_pushed_goes_to_a_repair(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [])
+    ins = {**checked(f, "echo types are broken; exit 1")["inputs"], "shipping": {}}
+    bad = publish.uncertified(f.kit, ins, ins["milestone"], None)
+    assert bad and not bad["stop"] and "types are broken" in bad["log"] and "gate" not in ins
+
+
+def test_a_pass_belongs_to_the_folder_and_the_base_it_was_made_with(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [], files={"one/ok": "", "two/no": ""})
+    cmd = f"echo ran >> {tmp_path}/ran; test -e ok"
+    rows = [{"command": cmd, "dir": d, "when": d} for d in ("one", "two")]
+    (f.repo / ".factory/factory.yaml").write_text(json.dumps({"checks": rows}))
+    git(f.repo, "add", "-fA", ".factory/factory.yaml")
+    git(f.repo, "commit", "-qm", "checks")
+    bases = [git(f.repo, "rev-parse", "HEAD")]
+    for path in ("two/x", "one/x", "one/y"):
+        f.commit(path)
+        bases.append(git(f.repo, "rev-parse", "HEAD"))
+    start, only_one, last, head = bases
+
+    def look(since: str) -> bool:
+        out = checks.run_checks(f.kit, head, since)
+        if out.ok:
+            f.leg.add(verify.checks_record(out, f.kit, "M1", head, "", since))
+        return out.ok
+
+    assert look(only_one) and ran(tmp_path) == ["ran"]
+    assert look(only_one) and ran(tmp_path) == []  # the same question
+    assert look(last) and ran(tmp_path) == ["ran"]  # another base
+    assert not look(start) and ran(tmp_path)  # the same command, in two/ as well
+    (f.repo / ".factory/factory.yaml").write_text(json.dumps({"checks": [{**rows[1], "when": ""}]}))
+    assert not look(last) and ran(tmp_path)  # and in two/ alone, with a base that is on record
+
+
+def test_a_moved_base_is_recorded_before_the_cheap_checks_can_stop(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [])
+    doc = checked(f, "false")
+    new = git(f.repo, "rev-parse", "HEAD")
+    git(f.repo, "update-ref", "refs/factory/x/cut", new)
+    assert gate.suites_run(doc, f.kit)["output"]["failed"] == ["checks"]
+    assert gate_run.state(f.gate())["target"] == new  # the repair does not find it moved again
+
+
+def test_the_longer_output_is_read_and_widens_no_right() -> None:
+    out = checks.Outcome(False, failed=[("lint", 1, "src/early.py:1: bad\n" + "x\n" * 2000)])
+    assert "src/early.py" in out.said() and "src/early.py" not in out.tails()
+    files, _ = native.round_files({"tasks": [{"files": ["a.py"]}]}, None, out.said(), Path("/r"))
+    assert files == ["a.py"]
+    near = checks.Outcome(False, failed=[("lint", 1, "src/late.py:1: bad")])
+    files, _ = native.round_files({"tasks": [{"files": ["a.py"]}]}, None, near.said(), Path("/r"))
+    assert files == ["a.py", "src/late.py"]  # as before
+
+
+def test_a_run_with_its_own_unchanged_flow_goes_on_after_the_update(tmp_path: Path) -> None:
+    """A repo's own flow is frozen with the shipped one it extends, and is never frozen anew: a
+    changed shipped flow stops such a run. These are the digests that 2.25.53 froze."""
+    own = tmp_path / ".factory" / "flows"
+    own.mkdir(parents=True)
+    for name in FROZEN_BY_53:
+        (own / f"{name}.yaml").write_text(f"version: 1\nentry: ''\nextends: {name}\nsteps: []\n")
+    rec = RunRecord(run_id="r", flow="change")
+    rec.frozen = {"flows": dict(FROZEN_BY_53)}
+    assert cli_go.frozen_changes(tmp_path, rec, load_stepdefs(SHIPPED / "steps")) == []

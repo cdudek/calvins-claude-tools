@@ -32,7 +32,7 @@ Rules the plan left open, decided here:
   cannot ask, so the owner's retry on the parent is its answer. A fix step that parked exhausted
   hands back to the one step that sent the run to it, so the check runs again. A parked step
   whose last output carries `"reopenAt": "<step id>"` (a step of this flow) reopens there
-  instead: release-pr sets it to `suites` when the gate receipt for the current code is missing.
+  instead: release-pr sets it to `suites` when the checks of its commit give no verdict.
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
   would start; a visit the engine was stopped in does not count. A pending detached job recorded
   for that step with a future deadline exempts it.
