@@ -77,12 +77,13 @@ def early_look(doc: dict[str, Any], kit: Kit, g: gate_run.Gate) -> tuple[bool, s
             replace(kit, shell=shell), head, str(leg.get("approved") or ""),
             setup_command(g.plan) or "", verify.known_red_of(kit, leg), early=True,
         )  # fmt: skip
-        late = time.monotonic() > shell.until  # what it cut off is no failure of a check
+        # what the time cut off is no failure of a check, and on both sides no known one either
+        late = time.monotonic() > shell.until
         if not (out.ok or out.env or late):
             file = checks.output_file(g.slug, g.mid)
             write_evidence(kit.cwd, file, f"{head}\n{out.tails(FULL)}\n")
             return True, f"{told.CHECKS_FAILED} {out.tails()}\n({EARLY})"
-        why = "" if out.ok else out.tails()
+        why = "no time left" if late else "" if out.ok else out.tails()
     except Exception as e:  # whatever it is, today's step would have gone on
         out, why = None, f"{type(e).__name__}: {e}"
     if why:  # its words stay out of the result: they would be read as the suites' own failure
