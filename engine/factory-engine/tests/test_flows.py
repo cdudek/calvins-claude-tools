@@ -75,6 +75,8 @@ def run(name: str, outcomes: dict[str, list[Any]], **plan: Any) -> tuple[RunReco
     flow = load_merged(SHIPPED / "flows" / f"{name}.yaml")[0]
     uses = {s.id: s.uses for s in flow.steps}
     script: dict[str, list[Any]] = {"risk": [tiered()]}
+    if "checks" in uses:
+        script["checks"] = ["clear"] * 20  # the early look finds nothing, unless a test says so
     for sid, entries in outcomes.items():
         out = VALID.get(uses[sid])
         script[sid] = [
@@ -115,7 +117,7 @@ def test_milestone_happy_path_integrates_with_every_station_in_order() -> None:
          "ship": ["integrate"], "integrate": ["merged"]},
     )  # fmt: skip
     assert rec.status == "done"
-    assert path == ["premise(skipped)", "build", "risk", "suites", "gate", "verify", "ux(skipped)", "visual(skipped)", "ship", "integrate"]  # fmt: skip
+    assert path == ["premise(skipped)", "build", "risk", "checks", "suites", "gate", "verify", "ux(skipped)", "visual(skipped)", "ship", "integrate"]  # fmt: skip
 
 
 def test_a_risky_milestone_runs_no_security_review_the_release_does() -> None:
@@ -129,7 +131,7 @@ def test_a_risky_milestone_runs_no_security_review_the_release_does() -> None:
         milestone=risky,
     )  # fmt: skip
     assert rec.status == "done"
-    assert path[1:5] == ["build", "risk", "suites", "gate"]
+    assert path[1:6] == ["build", "risk", "checks", "suites", "gate"]
 
 
 MAJOR = {"severity": "major", "file": "src/http.py", "line": 9, "message": "nosniff missing"}
@@ -191,7 +193,7 @@ def test_a_milestone_pr_that_conflicts_with_the_base_is_merged_fixed_and_checked
     rec, path = run("milestone", out)
     assert rec.status == "done", rec.reason
     at = path.index("handoff")
-    assert path[at : at + 4] == ["handoff", "sync", "fix-sync", "suites"]
+    assert path[at : at + 4] == ["handoff", "sync", "fix-sync", "checks"]
     assert path[-1] == "handoff"  # the PR is looked at again after the fix
 
 
@@ -200,7 +202,7 @@ def test_a_milestone_pr_behind_the_base_gets_a_clean_merge_then_the_same_checks(
            "verify": ["passed"] * 2, "handoff": [STALE_PR, "handoff"], "sync": ["merged"]}  # fmt: skip
     rec, path = run("milestone", out)
     assert rec.status == "done" and "fix-sync" not in path
-    assert path[path.index("sync") + 1] == "suites"
+    assert path[path.index("sync") + 1] == "checks"
 
 
 def test_a_milestone_pr_whose_conflict_nobody_settles_parks_naming_the_pr_and_files() -> None:
@@ -219,7 +221,7 @@ def test_a_red_check_on_a_milestone_pr_is_a_fix_round_not_a_park() -> None:
            "verify": ["passed"] * 2, "handoff": ["ci-red", "handoff"], "fix-ci": ["done"]}  # fmt: skip
     rec, path = run("milestone", out)
     assert rec.status == "done", rec.reason
-    assert path[path.index("fix-ci") + 1] == "suites"
+    assert path[path.index("fix-ci") + 1] == "checks"
 
 
 def test_a_moved_tip_is_refreshed_then_every_receipt_is_taken_again() -> None:  # A1-4
@@ -231,8 +233,9 @@ def test_a_moved_tip_is_refreshed_then_every_receipt_is_taken_again() -> None:  
     )  # fmt: skip
     assert rec.status == "done"
     first = path.index("integrate")
-    assert path[first + 1 : first + 5] == [
+    assert path[first + 1 : first + 6] == [
         "refresh",
+        "checks",
         "suites",
         "gate",
         "verify",
@@ -280,7 +283,7 @@ def test_gap_rounds_run_out_then_the_requirement_is_dropped_and_the_rest_ships()
     assert rec.status == "done", rec.reason
     drop_at = path.index("drop-failed")
     assert path.count("fix-gap") == 2 and path[drop_at - 1] == "fix-gap(exhausted)"
-    assert path[drop_at:] == ["drop-failed", "suites", "gate", "verify",
+    assert path[drop_at:] == ["drop-failed", "checks", "suites", "gate", "verify",
                               "ux(skipped)", "visual(skipped)", "ship"]  # fmt: skip
     assert path.count("verify") == 4  # the last one is for what is left, never the dropped one
     assert [i["req"] for i in rec.items if i.get("req")] == ["req-2"]
@@ -940,7 +943,8 @@ def test_a_retry_on_a_parked_milestone_takes_the_moved_tip_before_any_check() ->
 
     flow = load_merged(SHIPPED / "flows" / "milestone.yaml")[0]
     script: dict[str, list[Any]] = {
-        "risk": [tiered()], "build": ["done"], "suites": ["failed"], "fix-suites": ["exhausted"],
+        "risk": [tiered()], "build": ["done"], "checks": ["clear"] * 2,
+        "suites": ["failed"], "fix-suites": ["exhausted"],
     }  # fmt: skip
     ports = ScriptedPorts(script)
     store = MemoryStore()
@@ -971,7 +975,8 @@ def test_a_blocked_milestone_resumed_takes_the_moved_tip_before_any_check_and_ma
 
     flow = load_merged(SHIPPED / "flows" / "milestone.yaml")[0]
     script: dict[str, list[Any]] = {
-        "risk": [tiered()], "build": ["done"], "suites": ["failed"], "fix-suites": ["exhausted"],
+        "risk": [tiered()], "build": ["done"], "checks": ["clear"] * 2,
+        "suites": ["failed"], "fix-suites": ["exhausted"],
     }  # fmt: skip
     ports = ScriptedPorts(script)
     store = MemoryStore()

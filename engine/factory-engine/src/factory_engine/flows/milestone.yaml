@@ -37,16 +37,27 @@ steps:
   - id: risk
     uses: risk-tier            # L3: the tier of what was built, in code; it gates the stations below
     with: { change: plan.change, shipping: plan.shipping, milestone: steps.build.output.milestone, protected: plan.protected }
-    next: { tiered: suites }
+    next: { tiered: checks }
+  - id: checks
+    uses: project-checks       # the project's own checks, as verify runs them: minutes before hours
+    with: { <<: &built { change: plan.change, milestone: steps.build.output.milestone }, setup: plan.setup }
+    # bug: the repair verify would ask for. clear: not red, or the machine kept them from a verdict.
+    # It certifies nothing: verify runs its checks as ever
+    next: { clear: suites, bug: fix-checks }
+  - id: fix-checks
+    uses: builder-fix
+    agent: builder
+    with: { <<: *built, milestones: plan.milestones, kind: bug, log: steps.checks.log }
+    next: { done: checks, exhausted: park }
   - id: suites
     uses: gate-suites          # candidate vs base, detached job, checkpointed
-    with: &built { change: plan.change, milestone: steps.build.output.milestone }
+    with: *built
     next: { passed: gate, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
     agent: builder
     with: { <<: *built, milestones: plan.milestones, kind: suites, log: steps.suites.log }
-    next: { done: suites, exhausted: park }
+    next: { done: checks, exhausted: park }
   - id: gate
     uses: gate-receipt         # needs suites + integrity on this SHA
     with: { <<: *built, suites: steps.suites.output }
@@ -55,7 +66,7 @@ steps:
     uses: builder-fix
     agent: builder
     with: { <<: *built, kind: gate, log: steps.gate.log }
-    next: { done: suites, exhausted: park }
+    next: { done: checks, exhausted: park }
   - id: verify
     uses: verifier
     agent: verifier            # fresh session, holdouts mounted only here
@@ -68,20 +79,20 @@ steps:
     uses: builder-fix
     agent: builder
     with: { <<: *built, milestones: plan.milestones, kind: bug, log: steps.verify.log }
-    next: { done: suites, exhausted: park }   # a spent bug budget keeps every task for the owner
+    next: { done: checks, exhausted: park }   # a spent bug budget keeps every task for the owner
   - id: fix-gap
     uses: builder-fix
     agent: builder
     maxVisits: plan.gapRounds
     onExhausted: drop-failed
     with: { <<: *built, milestones: plan.milestones, kind: gap, log: steps.verify.log }
-    next: { done: suites, exhausted: drop-failed }
+    next: { done: checks, exhausted: drop-failed }
   - id: drop-failed
     uses: drop-failed
     maxVisits: 8
     onExhausted: park
     with: *built
-    next: { dropped: suites, none: park }
+    next: { dropped: checks, none: park }
   - id: ux
     uses: ux-verifier
     agent: ux-verifier
@@ -95,7 +106,7 @@ steps:
     uses: builder-fix
     agent: builder
     with: { <<: *built, kind: ux, log: steps.ux.log }
-    next: { done: suites, exhausted: ship }   # spent budget: the findings stay open items
+    next: { done: checks, exhausted: ship }   # spent budget: the findings stay open items
   - id: visual
     uses: visual-check         # code: the repo's declared `visual:` screens, fonts, overlap, clipping, scroll (clean when it declares none)
     skipUnless: plan.milestone.ui
@@ -107,7 +118,7 @@ steps:
     maxVisits: 3
     onExhausted: park          # a milestone that overlaps or clips never ships
     with: { <<: *built, kind: ui, log: steps.visual.output.feedback }
-    next: { done: suites, exhausted: park }
+    next: { done: checks, exhausted: park }
   - id: ship
     uses: ship-policy          # routes by the approved shipping policy (A1-3)
     with: { shipping: plan.shipping, milestone: steps.build.output.milestone, milestones: plan.milestones }
@@ -119,12 +130,12 @@ steps:
   - id: refresh
     uses: refresh-from-tip     # merge the new tip, conflict repair, then fresh receipts (A1-4)
     with: { <<: *built, shipping: plan.shipping }
-    next: { clean: suites, conflict: fix-conflict }
+    next: { clean: checks, conflict: fix-conflict }
   - id: fix-conflict
     uses: builder-fix
     agent: builder
     with: { <<: *built, kind: conflict, log: steps.refresh.log }
-    next: { done: suites, exhausted: park }
+    next: { done: checks, exhausted: park }
   - id: handoff
     uses: release-pr           # a milestone PR into base for the owner (no integration branch)
     maxVisits: 40
@@ -152,7 +163,7 @@ steps:
     # a merge is a new candidate: suites, gate and verifier run on it again, then the PR is pushed
     # and followed to green CI again. The cap is on `sync`, so the park names its last log: the
     # PR and the conflicting files.
-    next: { current: handoff, merged: suites, same-code: suites, conflict: fix-sync, refused: park }
+    next: { current: handoff, merged: checks, same-code: checks, conflict: fix-sync, refused: park }
   - id: fix-sync
     uses: builder-fix          # resolves the merge in progress in this milestone's checkout
     agent: builder
@@ -160,11 +171,11 @@ steps:
     onExhausted: park
     with: { <<: *built, milestones: plan.milestones, kind: conflict, log: steps.sync.log,
            conflicted: steps.sync.output.conflicted }
-    next: { done: suites, exhausted: park }
+    next: { done: checks, exhausted: park }
   - id: fix-ci
     uses: builder-fix          # a red required check on the milestone's PR is a finding for a fix round
     agent: builder
     maxVisits: 2
     onExhausted: park
     with: { <<: *built, milestones: plan.milestones, kind: release_fix, log: steps.handoff.log }
-    next: { done: suites, exhausted: park }
+    next: { done: checks, exhausted: park }

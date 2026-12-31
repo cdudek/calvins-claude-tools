@@ -9,6 +9,7 @@ plan: { securityRounds: 2, securityVisits: 3, gapRounds: 1, milestone: { risky: 
 outcomes:
   build: [done]
   risk: [tiered]
+  checks: [clear, clear]
   suites: [failed, passed, passed]
   fix-suites: [done]
   gate: [passed]
@@ -58,8 +59,8 @@ def test_walk_prints_the_visited_path(
     assert main(["walk", "milestone", "--script", str(script)]) == 0
     out = capsys.readouterr().out
     assert out.strip() == (
-        "premise(skipped) > build > risk > suites > fix-suites > suites > gate > verify > ux(skipped) "
-        "> visual(skipped) > ship -> done"
+        "premise(skipped) > build > risk > checks > suites > fix-suites > checks > suites > gate "
+        "> verify > ux(skipped) > visual(skipped) > ship -> done"
     )
 
 

@@ -1,0 +1,8 @@
+# An early look at the project's own checks, before any suite. Only a red one counts.
+inputs:
+  milestone: { required: true }
+  change: { required: true }
+  setup: { required: false }
+outcomes: [clear, bug]
+run: { script: run.py }
+eval: eval.py
