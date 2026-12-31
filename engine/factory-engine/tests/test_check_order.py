@@ -105,7 +105,8 @@ def test_a_look_that_could_not_run_stops_nothing_and_the_review_still_catches_it
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str, capfd: pytest.CaptureFixture[str]
 ) -> None:
     f = Fixture(tmp_path, [counted("a", "true", tmp_path)])
-    command = {"tool": "no-such-tool", "time": "sleep 5; exit 1", "base": "sleep 0.7; exit 1"}
+    command = {"tool": "no-such-tool", "time": "sleep 5; exit 1",
+               "base": "test -e b.txt || sleep 30; exit 1"}  # quick here, slow on the base
     with_checks(f, command.get(what, "exit 1"))
     f.commit("b.txt")
     real = checks.run_checks
@@ -115,7 +116,7 @@ def test_a_look_that_could_not_run_stops_nothing_and_the_review_still_catches_it
         elif what == "time":
             mp.setattr(gate, "LOOK", 0.5)
         elif what == "base":  # known to be red there, but the time ends before that is seen
-            mp.setattr(gate, "LOOK", 1.0)
+            mp.setattr(gate, "LOOK", 4.0)
             mp.setattr(gate.verify, "known_red_of", lambda *a: [{"command": command["base"]}])
         elif what == "crash":
             mp.setattr(gate.checks, "run_checks", lambda *a, **k: 1 / 0)
