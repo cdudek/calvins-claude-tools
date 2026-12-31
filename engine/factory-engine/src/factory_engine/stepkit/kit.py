@@ -31,6 +31,8 @@ class Shell(Protocol):
 
 
 class RealShell:
+    limit: float = TIMEOUT  # seconds for one command
+
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
         """Runs `argv` in a session of its own and kills the whole group when it ends (or times
         out), so the browsers and servers a check left behind do not pile up. Output goes to
@@ -44,7 +46,7 @@ class RealShell:
             except OSError as e:
                 return 127, str(e)
             try:
-                code = p.wait(timeout=TIMEOUT)
+                code = p.wait(timeout=self.limit)
             except subprocess.TimeoutExpired as e:
                 return 127, str(e)
             finally:

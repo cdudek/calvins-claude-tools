@@ -29,7 +29,7 @@ import pytest
 
 from factory_engine import gate_run
 from factory_engine.stepkit import checks, gate
-from tests.test_gate_run import Fixture
+from tests.test_gate_run import Fixture, git
 
 ROUNDS = json.loads((Path(__file__).parent / "fixtures" / "recorded_rounds.json").read_text())[
     "rounds"
@@ -47,13 +47,7 @@ def usual(suite: str) -> float:
 
 class Replay:
     def __init__(self, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        # `--numbers` is the option the change itself brings
-        suites = [{"name": s, "cmd": f"npm run {s}"} for s in SUITES if s != "screens"]
-        suites.insert(3, {"name": "screens", "cmd": "npm run screens -- --numbers"})
-        scripts = {s: f"node {s}.mjs" for s in SUITES}
-        files = {"package.json": json.dumps({"scripts": scripts}), "screens.mjs": "// --only\n"}
-        self.f = Fixture(tmp, suites, files=files)
-        (self.f.repo / "screens.mjs").write_text("// --only --numbers\n")
+        self.f = Fixture(tmp, [{"name": s, "cmd": f"npm run {s}"} for s in SUITES])
         self.f.commit("start")
         self.round: dict[str, Any] = {}
         self.left: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -84,7 +78,8 @@ class Replay:
         (jobdir / "job.json").write_text("{}")
         (jobdir / "out.txt").write_text("" if job["result"] == "pass" else text)
         (jobdir / "result.json").write_text(
-            json.dumps({"rc": int(job["result"] != "pass"), "timedOut": job["result"] == "limit"})
+            json.dumps({"rc": int(job["result"] != "pass"), "timedOut": job["result"] == "limit",
+                        "tree": git(cwd, "rev-parse", "HEAD^{tree}")})
         )
         return True
 
@@ -123,7 +118,6 @@ def test_the_recorded_rounds_cost_a_third_less_and_only_the_last_one_passes(
     assert not greener
     assert round(before / 60, 1) == 22.3 and after < before * 0.7
     assert replay.ran[6] == [("screens", "candidate")]  # it failed before: nothing else starts
-    assert not any(side == "base" and s == "screens" for v in replay.ran.values() for s, side in v)
     assert not replay.ran[12] and not replay.ran[18]  # the cheap checks were red
 
     # the last repair: every suite runs on this very commit, nothing is held back, and only then

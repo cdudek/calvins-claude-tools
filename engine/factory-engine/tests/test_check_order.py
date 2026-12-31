@@ -1,9 +1,10 @@
-"""On a milestone the cheap checks come first, then the suite that failed last, then the others; and
-a suite the base does not know never runs there. Each rule has a test for the way it could turn a
+"""On a milestone comes an early look at the cheap checks, then the suite that failed last, then the
+others. Each rule has a test for the way it could turn a
 red check green, or change what a repair may do."""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -11,8 +12,8 @@ from typing import Any
 
 import pytest
 
-from factory_engine import gate_run, new_check
-from factory_engine.stepkit import checks, gate, native, told
+from factory_engine import gate_run
+from factory_engine.stepkit import checks, gate, native, told, verify
 from tests.test_cross_task_test import MS, call, env
 from tests.test_gate_run import Fixture, git, suite
 from tests.test_native import FakeAgent, FakeTasks
@@ -72,15 +73,82 @@ def test_a_red_cheap_check_stops_before_any_suite_and_is_no_result_a_receipt_tak
     assert out["output"]["code"] == 0 and ran(tmp_path) == ["cheap", "a"]
 
 
-def test_a_release_and_a_broken_machine_go_on_to_the_suites_as_before(tmp_path: Path) -> None:
+def review(f: Fixture) -> dict[str, Any]:
+    """What `verify` says of the project's checks on the exact commit."""
+    exp = {"candidate": git(f.repo, "rev-parse", "HEAD"), "requirements": []}
+    return verify.evaluate({"inputs": {**f.doc["inputs"], "expected": exp, "setup": "true"}}, f.kit)
+
+
+def test_the_early_look_proves_nothing_the_review_checks_the_exact_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     f = Fixture(tmp_path, [counted("a", "true", tmp_path)])
-    with_checks(f, "no-such-tool")  # `verify` says that the machine lacks it, and does not repair
+    with_checks(f, "test ! -e BAD")
     f.commit("b.txt")
-    assert gate.suites_run(f.doc, f.kit)["output"]["code"] == 0 and ran(tmp_path) == ["a"]
-    with_checks(f, f"echo cheap >> {tmp_path}/ran; exit 1")
+    settle = gate_run.settle
+
+    def moved(g: gate_run.Gate) -> Any:  # a commit between the early look and the suites
+        f.commit("BAD")
+        return settle(g)
+
+    monkeypatch.setattr(gate_run, "settle", moved)
+    out = gate.suites_run(f.doc, f.kit)
+    assert gate.suites_eval(out, f.kit)["outcome"] == "passed"
+    assert "GATE checks OK: early look; the review checks again" in out["log"]
+    assert not [r for r in f.leg.records() if r.get("kind") == "checks"]  # nothing to rely on
+    got = review(f)
+    assert got["outcome"] == "bug" and "test ! -e BAD" in got["log"]
+
+
+@pytest.mark.parametrize("what", ["tool", "setup", "time", "base", "crash"])
+def test_a_look_that_could_not_run_stops_nothing_and_the_review_still_catches_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    f = Fixture(tmp_path, [counted("a", "true", tmp_path)])
+    command = {"tool": "no-such-tool", "time": "sleep 5; exit 1", "base": "sleep 0.7; exit 1"}
+    with_checks(f, command.get(what, "exit 1"))
+    f.commit("b.txt")
+    real = checks.run_checks
+    with monkeypatch.context() as mp:
+        if what == "setup":
+            mp.setattr(gate, "setup_command", lambda plan: "echo ENOSPC; exit 1")
+        elif what == "time":
+            mp.setattr(gate, "LOOK", 0.5)
+        elif what == "base":  # known to be red there, but the time ends before that is seen
+            mp.setattr(gate, "LOOK", 1.0)
+            mp.setattr(gate.verify, "known_red_of", lambda *a: [{"command": command["base"]}])
+        elif what == "crash":
+            mp.setattr(gate.checks, "run_checks", lambda *a, **k: 1 / 0)
+        out = gate.suites_run(f.doc, f.kit)
+    assert checks.run_checks is real
+    assert gate.suites_eval(out, f.kit)["outcome"] == "passed" and ran(tmp_path) == ["a"]
+    assert "GATE checks NOT RUN" in out["log"] and "the review checks again" in out["log"]
+    assert not checks.environment(out["log"])  # the reason is in the step's log file only
+    assert "early look: " in capfd.readouterr().err
+    assert review(f)["outcome"] == ("unverified" if what == "tool" else "bug")
+
+
+def test_the_early_look_takes_no_heavy_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parent that holds the turn waits for this step: the step must not wait for the turn."""
+    f = Fixture(tmp_path, [])
+    with_checks(f, "exit 1")
+    f.commit("b.txt")
+    monkeypatch.setenv("FACTORY_HEAVY_LOCK", str(tmp_path / "turn.lock"))
+    monkeypatch.setattr(gate_run, "take_heavy", lambda *a, **k: pytest.fail("it took the turn"))
+    with (tmp_path / "turn.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert gate.suites_run(f.doc, f.kit)["output"]["failed"] == ["checks"]
+
+
+def test_a_release_has_no_early_look(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [counted("a", "true", tmp_path)])
+    with_checks(f, "exit 1")
     f.commit("c.txt")
     f.doc["inputs"]["release"] = True
-    assert gate.suites_run(f.doc, f.kit)["output"]["code"] == 0 and ran(tmp_path) == ["a"]
+    out = gate.suites_run(f.doc, f.kit)
+    assert out["output"]["code"] == 0 and ran(tmp_path) == ["a"] and "early" not in out["log"]
 
 
 def test_the_repair_of_a_cheap_check_is_the_one_verify_asks_for(
@@ -163,37 +231,34 @@ def test_a_result_counts_only_for_the_same_files_base_and_definition(tmp_path: P
     assert gate_run.settle(g).code == 0 and ran(tmp_path) == ["a"]
 
 
-# ---- 3: a check the base does not know ----
-
-
-def test_a_check_with_an_option_the_base_does_not_know_never_runs_there(tmp_path: Path) -> None:
-    pack = json.dumps({"scripts": {"look": "sh look.sh"}})
-    script = f'echo look >> {tmp_path}/ran; case "$*" in *{{}}*) {{}};; esac; echo Unknown; exit 1\n'
-    f = Fixture(tmp_path, [suite("npm run look -- --numbers", "look")],
-                files={"package.json": pack, "look.sh": script.format("only", "exit 0")})  # fmt: skip
-    # red on both sides with the same words: a comparison would call it an old failure
-    (f.repo / "look.sh").write_text(script.format("--numbers", "echo Unknown; exit 1"))
+@pytest.mark.parametrize("when", ["before it starts", "while it runs"])
+def test_a_result_of_another_commit_is_never_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """Red and green differ only in the change's own folder: the code SHA is the same."""
+    f = Fixture(tmp_path, [suite("test -e changes/x/good.md", "a")])
     f.commit("b.txt")
-    res = gate_run.settle(f.gate())
-    assert res.code == 1 and ran(tmp_path) == ["look"]
-    assert "GATE tests FAIL look (new, no comparison: the base lacks the option `--numbers`)" in (
-        res.lines
-    )
-    (f.repo / "look.sh").write_text(script.format("--numbers", "exit 0"))
-    f.commit("repair.txt")
-    assert gate_run.settle(f.gate()).code == 0
+    red = git(f.repo, "rev-parse", "HEAD")
+    f.commit("changes/x/good.md")
+    green = git(f.repo, "rev-parse", "HEAD")
+    to = lambda sha: git(f.repo, "checkout", "-q", "--detach", sha)  # noqa: E731
+    to(red)
+    if when == "before it starts":
+        launch = gate_run.launch_job
 
+        def moved(*a: Any, **k: Any) -> bool:
+            to(green)
+            monkeypatch.setattr(gate_run, "launch_job", launch)
+            return launch(*a, **k)
 
-def test_what_is_new_is_read_from_the_files_alone(tmp_path: Path) -> None:
-    f = Fixture(tmp_path, [], files={"package.json": '{"scripts": {"old": "sh old.sh"}}',
-                                     "old.sh": "--pkg"})  # fmt: skip
-    (f.repo / "package.json").write_text('{"scripts": {"old": "sh old.sh", "new": "true"}}')
-    f.commit("new.sh")
-
-    def why(cmd: str) -> str:
-        return new_check.why(f.repo, cmd, f.target)
-
-    assert why("npm run new") == "the script `new`" and why("true && sh new.sh") == "`new.sh`"
-    for known in ("npm run old", "npm run old -- --pkg ui", "sh old.sh --elsewhere", "npm run gone",
-                  "if [ -e new.sh ]; then false; fi", "echo 'open quote"):  # fmt: skip
-        assert why(known) == "", known
+        monkeypatch.setattr(gate_run, "launch_job", moved)
+        gate_run.evaluate(f.gate())
+        f.wait_jobs()
+    else:  # a worker that did not notice: its result still names the tree that ran
+        gate_run.evaluate(f.gate())
+        f.wait_jobs()
+        (file,) = f.gate().jobs_dir.glob("*/result.json")
+        tree = git(f.repo, "rev-parse", f"{green}^{{tree}}")
+        file.write_text(json.dumps({"rc": 0, "timedOut": False, "tree": tree}))
+    to(red)
+    assert gate_run.settle(f.gate()).code == 1

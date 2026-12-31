@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_paths, compare, ledger, leftovers, new_check, repo_commands
+from factory_engine import ci_paths, compare, ledger, leftovers, repo_commands
 from factory_engine.basetip import cut_ref
 from factory_engine.integrity import check, merge_subjects, merged_task
 from factory_engine.node_pin import missing
@@ -388,6 +388,7 @@ def job_main(jobdir: Path) -> int:
     def at_sha() -> bool:
         return not spec.get("sha") or _out(cwd, "rev-parse", "HEAD") == spec["sha"]
 
+    tree = _out(cwd, "rev-parse", "HEAD^{tree}")  # what really runs, for whoever reads the result
     stale, before = not at_sha(), leftovers.untracked(cwd)
     rc, timed_out, text = (
         (None, False, "")
@@ -398,7 +399,7 @@ def job_main(jobdir: Path) -> int:
     if not stale:
         leftovers.note_generated(cwd, before)
     (jobdir / "out.txt").write_text(text)
-    res = {"rc": rc, "timedOut": timed_out, **({"stale": True} if stale else {})}
+    res = {"rc": rc, "timedOut": timed_out, "tree": tree, **({"stale": True} if stale else {})}
     (jobdir / "result.json.tmp").write_text(json.dumps(res))
     os.replace(jobdir / "result.json.tmp", jobdir / "result.json")
     if lock:
@@ -739,23 +740,31 @@ def failed_last(recs: list[dict[str, Any]], name: str) -> bool:
     return next(of, {"result": "PASS"}).get("result") != "PASS"
 
 
+def reading(g: Gate, wt: Path) -> tuple[str, str | None, str]:
+    """(commit, code SHA, tree) of a checkout, all from one look at its HEAD."""
+    head = _out(wt, "rev-parse", "HEAD")
+    code = g.kit.change.code_sha(head, wt) if head else None
+    return head, code, _out(wt, "rev-parse", f"{head}^{{tree}}") if head else ""
+
+
 def place_of(
-    g: Gate, name: str, cmd: str, side: str, wt: Path, target: str, timeout: int
+    g: Gate, name: str, cmd: str, side: str, at: tuple[str, str | None, str], target: str,
+    timeout: int,
 ) -> tuple[tuple[str, str, str | None, str, int], Path]:
     """The key of a run and the folder of its job. A result counts again only for the same whole
     tree (a suite can read any file of it), the same base and the same definition of the suite."""
     # another limit is another run: a TIMEOUT under the old one says nothing under the new one
     limit = [timeout] if timeout != TEST_TIMEOUT else []
-    tree, recs = _out(wt, "rev-parse", "HEAD^{tree}"), g.records()
+    (_, code, tree), recs = at, g.records()
     inputs = ledger.digest(name, cmd, g.plan.get("setup", ""), *limit, tree, target)
-    key = (name, side, g.code(wt), inputs, flaky_count(recs, g.mid, name))
+    key = (name, side, code, inputs, flaky_count(recs, g.mid, name))
     since = [int(r.get("n", 0)) for r in recs if r.get("t") == "resume"]
     return key, job_of(g, key, sorted(since))
 
 
 def under_way(g: Gate, name: str, cmd: str, target: str, timeout: int) -> bool:
     """This very run on the candidate has a result, or a job that has one or will."""
-    key, jobdir = place_of(g, name, cmd, "candidate", g.top, target, timeout)
+    key, jobdir = place_of(g, name, cmd, "candidate", reading(g, g.top), target, timeout)
     done = find_checkpoint(g.records(), key)
     return bool(done) or job_state(jobdir)[0] in ("queued", "running", "done")
 
@@ -766,11 +775,11 @@ def checkpoint(
 ) -> dict[str, Any] | None:  # fmt: skip
     """The ledger checkpoint of `cmd` on this side at this code SHA: read it, else start the
     detached run (once; a lost one again) and return None while it runs."""
-    code = g.code(wt)
+    head, code, tree = at = reading(g, wt)  # once: the key and the job are of the same commit
     if code is None:
         return None
     recs = g.records()
-    key, jobdir = place_of(g, name, cmd, side, wt, target, timeout)
+    key, jobdir = place_of(g, name, cmd, side, at, target, timeout)
     if rec := find_checkpoint(recs, key):
         return rec
     inputs, nonce = key[3], key[4]
@@ -782,7 +791,7 @@ def checkpoint(
         launch_job(
             jobdir, cmd, wt,
             {"repo": str(g.top), "suite": f"{name} {side}"} if heavy else None,
-            sha=_out(wt, "rev-parse", "HEAD"),
+            sha=head,
             timing={"dir": str(g.state_dir), "change": g.slug, "M": g.mid,
                     "digest": jobdir.name, "name": name, "step": g.step},
             timeout=timeout,
@@ -791,7 +800,8 @@ def checkpoint(
     if state_ != "done":
         g.live.add(jobdir)
         return None
-    if res.get("stale"):  # the checkout moved under the run: nothing certified, run again
+    # the checkout moved under the run: nothing certified, run again
+    if res.get("stale") or res.get("tree") != tree:
         shutil.rmtree(jobdir, ignore_errors=True)
         return None
     result = "TIMEOUT" if res["timedOut"] else "PASS" if res["rc"] == 0 else "FAIL"
@@ -854,8 +864,6 @@ def check_one(
         return "died" if cand.get("died") else "env", "candidate", cand["tail"].splitlines()
     if cand["result"] == "PASS":
         return "ok", "", []
-    if new := new_check.why(g.top, cmd, target):
-        return "fail", f"new, no comparison: the base lacks {new}", cand["tail"].splitlines()
     bw, why = ensure_baseline(g, target)
     if why:
         return "fail", why, cand["tail"].splitlines()
