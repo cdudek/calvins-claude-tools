@@ -1,20 +1,14 @@
-"""A result says something only when its run was whole, its base was ready and it was made of the
-commit it is filed under. And a process is stopped only while it is surely the noted one."""
+"""An old failure excuses a new one only when both runs were whole and the base was ready."""
 
 from __future__ import annotations
 
-import fcntl
-import json
 import os
-import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from factory_engine import gate_run, leftovers
-from factory_engine.stepkit import app
+from factory_engine import gate_run
 from tests.test_gate_run import Fixture, git, suite
 
 OLD = "echo 'FAILED t.py::old - boom'"
@@ -27,8 +21,12 @@ def _place(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gate_run, "LOOKS", (0.05, 0.2))
 
 
-def candidate(tmp: Path, *cmds: str, setup: str = "true", **files: str) -> Fixture:
-    f = Fixture(tmp, [suite(c, f"s{n}") for n, c in enumerate(cmds)], setup=setup, files=files)
+def candidate(
+    tmp: Path, *cmds: str, setup: str = "true", timeout: int | None = None
+) -> Fixture:
+    limit = {"timeout": timeout} if timeout else {}
+    suites = [{**suite(c, f"s{n}"), **limit} for n, c in enumerate(cmds)]
+    f = Fixture(tmp, suites, setup=setup)
     f.commit("b.txt")
     return f
 
@@ -36,26 +34,29 @@ def candidate(tmp: Path, *cmds: str, setup: str = "true", **files: str) -> Fixtu
 # ---- a run that broke off or never started is no comparison ----
 
 
-@pytest.mark.parametrize(
-    "end",
-    [
-        "kill -9 $$",
-        "exit 143",  # a shell around it only passes the number on
-        "echo 'look: Unknown option --n'; for i in $(seq 60); do echo $i; done; exit 1",
-        "echo 'npm error Missing script: \"look\"'; exit 1",
-    ],
-)
+@pytest.mark.parametrize("end", ["kill -9 $$", "exit 143", "sleep 30"])
 def test_the_same_old_failure_on_both_sides_counts_only_for_whole_runs(
     tmp_path: Path, end: str
 ) -> None:
-    f = candidate(tmp_path, f"{OLD}; {end}")
+    f = candidate(tmp_path, f"{OLD}; {end}", timeout=2 if end.startswith("sleep") else None)
     res = gate_run.settle(f.gate())
-    assert res.code == 1 and "broke off" in res.lines[-1]
+    assert res.code == 1 and ("broke off" in res.lines[-1] or "timed out" in res.lines[-1])
 
 
-def test_an_old_failure_that_speaks_of_an_option_stays_an_old_failure(tmp_path: Path) -> None:
-    f = candidate(tmp_path, "echo \"FAILED t.py::cli - says 'unknown option --n'\"; exit 1")
+def test_words_in_the_output_of_a_whole_run_change_nothing(tmp_path: Path) -> None:
+    f = candidate(tmp_path, f"echo 'Unknown option rendered correctly in help'; {OLD}; exit 1")
     assert gate_run.settle(f.gate()).lines == ["GATE tests PRE-EXISTING s0"]
+
+
+def test_results_of_an_older_engine_do_not_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f = candidate(tmp_path, f"echo x >> {tmp_path}/ran; {OLD}; exit 1")
+    with monkeypatch.context() as older:
+        older.setattr(gate_run, "RESULTS", 1)
+        assert gate_run.settle(f.gate()).code == 0
+    assert gate_run.settle(f.gate()).code == 0
+    assert (tmp_path / "ran").read_text() == "x\n" * 4  # both sides, twice
 
 
 # ---- a base whose setup failed or was cut off is no base ----
@@ -78,130 +79,86 @@ def test_a_base_whose_setup_was_cut_off_is_set_up_again(tmp_path: Path) -> None:
     assert (tmp_path / "setups").read_text() == "x\n"
 
 
-def test_a_base_with_no_project_yet_has_nothing_to_set_up(tmp_path: Path) -> None:
-    none = "test -e package.json || { echo 'ENOENT: open package.json'; exit 1; }"
-    f = candidate(tmp_path, none, setup=none)
-    assert gate_run.settle(f.gate()).lines == ["GATE tests PRE-EXISTING s0"]
-
-
-def test_a_setup_retry_that_fails_too_starts_no_suite_again(tmp_path: Path) -> None:
-    lacks = f"echo x >> {tmp_path}/ran; echo 'Cannot find module left-pad'; exit 1"
-    f = candidate(tmp_path, lacks, setup="false")
-    res = gate_run.settle(f.gate())
-    assert res.environment and (tmp_path / "ran").read_text() == "x\n"
-
-
-# ---- a result belongs to the commit that ran ----
-
-
-@pytest.mark.parametrize("whose", ["x-M1", "my-own"])
-def test_what_stands_beside_the_commit_decides_nothing_in_the_engines_checkout(
-    tmp_path: Path, whose: str
-) -> None:
-    f = candidate(tmp_path, "! grep -q bad a.txt && ! test -e new.txt && test -e made.txt",
-                  **{"a.txt": "x"})  # fmt: skip
-    wt = f.repo / ".worktrees" / whose
-    git(f.repo, "worktree", "add", "-q", "-b", "m1", str(wt))
-    (wt / ".factory/state").mkdir(parents=True)
-    state = json.loads((f.repo / ".factory/state/M1.json").read_text())
-    state["setup"] = {"milestone": ["?? made.txt"]}  # the setup's own file is no stray one
-    (wt / ".factory/state/M1.json").write_text(json.dumps(state))
-    for name in ("a.txt", "new.txt", "made.txt", "changes/x/log.md"):
-        (wt / name).write_text("bad\n")
-    f.kit.cwd = wt
-    res = gate_run.settle(f.gate())
-    assert (wt / "changes/x/log.md").exists() and (wt / "made.txt").exists()
-    if whose == "x-M1":
-        assert res.code == 0
-    else:  # a person's worktree lies there too: nothing in it is touched
-        assert res.code == 1 and (wt / "a.txt").read_text() == (wt / "new.txt").read_text() == "bad\n"
-
-
-def test_a_suite_that_waits_for_its_turn_never_cleans_a_checkout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The run was stopped, its suite still queues, and somebody repairs by hand meanwhile."""
-    f = candidate(tmp_path, "true", "true", **{"a.txt": "x"})
-    wt = f.repo / ".worktrees/x-M1"
-    git(f.repo, "worktree", "add", "-q", "-b", "m1", str(wt))
-    (wt / ".factory/state").mkdir(parents=True)
-    shutil.copy(f.repo / ".factory/state/M1.json", wt / ".factory/state/M1.json")
-    f.kit.cwd = wt
-    lock = tmp_path / "turn.lock"
-    monkeypatch.setenv("FACTORY_HEAVY_LOCK", str(lock))
-    with lock.open("a") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        assert gate_run.evaluate(f.gate()).pending
-        (wt / "a.txt").write_text("by hand\n")
-        (wt / "new.txt").write_text("by hand\n")
-        # a second suite starts while the first one still queues in the same checkout
-        jobs = f.gate().jobs_dir.glob("*/job.json")
-        second = next(j for j in jobs if json.loads(j.read_text())["timing"]["name"] == "s1")
-        second.unlink()
-        assert gate_run.evaluate(f.gate()).pending
-    f.wait_jobs()
-    assert (wt / "a.txt").read_text() == (wt / "new.txt").read_text() == "by hand\n"
-
-
-def test_a_checkout_that_moves_while_a_job_starts_gives_no_result(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    f = candidate(tmp_path, "test -e good.txt")
-    bad = git(f.repo, "rev-parse", "HEAD")
-    f.commit("good.txt")
-    good = git(f.repo, "rev-parse", "HEAD")
-    git(f.repo, "checkout", "-q", "--detach", bad)
-    real, moves = gate_run.job_state, [good]
-
-    def look(jobdir: Path) -> Any:  # asked after the key is made, and before the job starts
-        if moves:
-            git(f.repo, "checkout", "-q", "--detach", moves.pop())
-        return real(jobdir)
-
-    monkeypatch.setattr(gate_run, "job_state", look)
-    gate_run.evaluate(f.gate())
-    monkeypatch.setattr(gate_run, "job_state", real)
-    f.wait_jobs()
-    git(f.repo, "checkout", "-q", "--detach", bad)
-    assert gate_run.settle(f.gate()).code == 1
-
-
-# ---- no signal by an old number alone ----
+NPM = "test -e package.json || { echo 'ENOENT: open package.json'; exit 1; }"
 
 
 @pytest.fixture
-def other() -> Any:
-    p = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    yield p
-    p.kill()
-    p.wait()
+def npm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "bin").mkdir()
+    tool = tmp_path / "bin/npm"
+    tool.write_text(f"#!/bin/sh\n{NPM}\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tool.parent}:{os.environ['PATH']}")
 
 
-OTHER_DAY = "Thu Jan  1 00:00:00 2026"
-
-
-def test_a_suite_left_behind_is_stopped_only_while_it_is_the_noted_one(
-    tmp_path: Path, other: Any
+@pytest.mark.parametrize("setup", ["npm ci", "npm ci --x 'a b' && touch made"])
+def test_a_base_with_no_project_yet_has_nothing_to_set_up(
+    tmp_path: Path, npm: None, setup: str
 ) -> None:
-    for note in (str(other.pid), f"{other.pid} {OTHER_DAY}", f"{other.pid} ", "", "x y"):
-        (tmp_path / "pgid").write_text(note)
-        gate_run.reap(tmp_path)
-    assert other.poll() is None
-    (tmp_path / "pgid").write_text(f"{other.pid} {leftovers.started(other.pid)}")
-    gate_run.reap(tmp_path)
-    assert other.wait(10) < 0
+    f = candidate(tmp_path, NPM, setup=setup)
+    assert gate_run.settle(f.gate()).lines == ["GATE tests PRE-EXISTING s0"]
 
 
-def test_an_app_left_behind_is_stopped_only_while_it_is_the_noted_one(
-    tmp_path: Path, other: Any
+@pytest.mark.parametrize("setup", [
+    "npm ci; exit 42", "npm ci || exit 42", "npm ci & exit 42", "npm ci\nexit 42",
+    "npm $(npm ci; exit 42)", "npm `exit 42`", "sh setup.sh", f"{NPM}", "npm 'open",
+])  # fmt: skip
+def test_a_setup_that_may_have_failed_for_another_reason_too_is_no_base(
+    tmp_path: Path, npm: None, setup: str
 ) -> None:
-    ins = {"change": {"slug": "x"}, "milestone": {"id": "M1"}}
-    file = tmp_path / "changes/x/evidence/M1/app.json"
-    file.parent.mkdir(parents=True)
-    for more in ({}, {"started": OTHER_DAY}):
-        file.write_text(json.dumps({"pid": other.pid, **more}))
-        app.end(ins, tmp_path)
-        assert other.poll() is None and not file.exists()
-    file.write_text(json.dumps({"pid": other.pid, "started": leftovers.started(other.pid)}))
-    app.end(ins, tmp_path)
-    assert other.poll() is not None
+    f = candidate(tmp_path, NPM, setup=setup)
+    (f.repo / "setup.sh").write_text("npm ci\necho fatal; exit 42\n")
+    res = gate_run.settle(f.gate())
+    assert res.code == 1 and "failed in the baseline worktree" in res.lines[0]
+
+
+def test_a_setup_retry_that_is_cut_off_leaves_no_ready_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f = candidate(tmp_path, "true", setup=f"echo x >> {tmp_path}/setups")
+    g = f.gate()
+    assert gate_run.ensure_baseline(g, f.target)[1] is None
+    assert gate_run.ensure_baseline(g, f.target)[1] is None  # kept
+    assert (tmp_path / "setups").read_text() == "x\n"
+
+    def cut(*a: object) -> bool:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_run, "run_setup", cut)
+        with pytest.raises(KeyboardInterrupt):
+            gate_run.retry_setup(g, "s0", "base", "c", f.target)
+    assert gate_run.ensure_baseline(g, f.target)[1] is None
+    assert (tmp_path / "setups").read_text() == "x\nx\n"
+
+
+def test_the_base_is_looked_at_again_when_the_turn_has_come(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody puts another commit there while this waits for the turn."""
+    f = candidate(tmp_path, "true")
+    g, path, real = f.gate(), gate_run.baseline_path(f.gate()), gate_run.heavy_slot
+
+    def slot(*a: Any, **k: Any) -> Any:
+        if not path.exists():
+            git(f.repo, "worktree", "add", "-q", "--detach", str(path), "HEAD")
+        return real(*a, **k)
+
+    monkeypatch.setattr(gate_run, "heavy_slot", slot)
+    assert gate_run.ensure_baseline(g, f.target) == (path, None)
+    assert git(path, "rev-parse", "HEAD") == f.target
+
+
+def test_a_base_that_moves_in_its_setup_or_later_is_never_compared_with(tmp_path: Path) -> None:
+    f = candidate(tmp_path, "true", setup="git checkout -q --detach main")
+    git(f.repo, "checkout", "-q", "-b", "work")
+    git(f.repo, "branch", "-f", "main", "work")
+    g = f.gate()
+    assert "moved to another commit" in str(gate_run.ensure_baseline(g, f.target)[1])
+    (tmp_path / "2").mkdir()
+    f = candidate(tmp_path / "2", "true")
+    g = f.gate()
+    path, _ = gate_run.ensure_baseline(g, f.target)
+    git(path, "checkout", "-q", "--detach", git(f.repo, "rev-parse", "HEAD"))
+    assert gate_run.checkpoint(g, "s0", "true", "base", path, f.target) is None
+    assert not g.live  # nothing was started on it either

@@ -53,18 +53,6 @@ def _marked(pids: set[int]) -> set[int]:
     return {int(w[0]) for ln in said.splitlines() if (w := ln.split()) and want in w[1:]}
 
 
-def started(pid: int) -> str:
-    """When the process `pid` started, "" when there is none: with it a noted number is known
-    again. A number alone may be somebody else's by now, after a restart or once it was free."""
-    try:
-        return subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=60,
-            env={**os.environ, "LC_ALL": "C"},
-        ).stdout.strip()  # fmt: skip
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
 def _cwds() -> dict[int, str]:
     """pid -> working directory, of this user's processes: /proc, else lsof."""
     out: dict[int, str] = {}
