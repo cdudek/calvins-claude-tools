@@ -164,3 +164,44 @@ def test_a_checkout_that_moves_while_a_job_starts_gives_no_result(
     f.wait_jobs()
     git(f.repo, "checkout", "-q", "--detach", bad)
     assert gate_run.settle(f.gate()).code == 1
+
+
+# ---- no signal by an old number alone ----
+
+
+@pytest.fixture
+def other() -> Any:
+    p = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    yield p
+    p.kill()
+    p.wait()
+
+
+OTHER_DAY = "Thu Jan  1 00:00:00 2026"
+
+
+def test_a_suite_left_behind_is_stopped_only_while_it_is_the_noted_one(
+    tmp_path: Path, other: Any
+) -> None:
+    for note in (str(other.pid), f"{other.pid} {OTHER_DAY}", f"{other.pid} ", "", "x y"):
+        (tmp_path / "pgid").write_text(note)
+        gate_run.reap(tmp_path)
+    assert other.poll() is None
+    (tmp_path / "pgid").write_text(f"{other.pid} {leftovers.started(other.pid)}")
+    gate_run.reap(tmp_path)
+    assert other.wait(10) < 0
+
+
+def test_an_app_left_behind_is_stopped_only_while_it_is_the_noted_one(
+    tmp_path: Path, other: Any
+) -> None:
+    ins = {"change": {"slug": "x"}, "milestone": {"id": "M1"}}
+    file = tmp_path / "changes/x/evidence/M1/app.json"
+    file.parent.mkdir(parents=True)
+    for more in ({}, {"started": OTHER_DAY}):
+        file.write_text(json.dumps({"pid": other.pid, **more}))
+        app.end(ins, tmp_path)
+        assert other.poll() is None and not file.exists()
+    file.write_text(json.dumps({"pid": other.pid, "started": leftovers.started(other.pid)}))
+    app.end(ins, tmp_path)
+    assert other.poll() is not None

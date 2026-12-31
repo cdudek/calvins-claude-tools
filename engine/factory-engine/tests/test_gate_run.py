@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine import gate_run
+from factory_engine import gate_run, leftovers
 from factory_engine.change import Change
 from factory_engine.gate_run import ENV_FAIL, Gate, GateResult
 from factory_engine.loader import load_merged
@@ -137,7 +137,7 @@ def test_liveness_is_the_worker_lock_and_a_crashed_runs_suite_is_killed_before_t
     assert gate_run.job_state(jd)[0] == "queued"
     live.close()
     orphan = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    (jd / "pgid").write_text(str(orphan.pid))
+    (jd / "pgid").write_text(f"{orphan.pid} {leftovers.started(orphan.pid)}")
     (jd / "queued").unlink()
     assert gate_run.job_state(jd)[0] == "lost"
     assert gate_run.launch_job(jd, "true", jd.parent) is True
@@ -507,7 +507,7 @@ def test_a_killed_job_starts_again_once_and_then_stops_the_run(tmp_path: Path) -
         assert wait_for(lambda: list(f.gate().jobs_dir.glob("*/pgid")) != [])
         (job,) = [d for d in f.gate().jobs_dir.iterdir() if d.is_dir()]
         os.kill(int((job / "pid").read_text()), signal.SIGKILL)
-        os.killpg(int((job / "pgid").read_text()), signal.SIGKILL)
+        os.killpg(int((job / "pgid").read_text().split()[0]), signal.SIGKILL)
         assert wait_for(lambda: gate_run.job_state(job)[0] == "lost")
 
     assert gate_run.evaluate(f.gate()).pending

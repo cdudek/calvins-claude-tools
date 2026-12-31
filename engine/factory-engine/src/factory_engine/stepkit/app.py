@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from factory_engine import leftovers
 from factory_engine.node_pin import node_env
 from factory_engine.settings import settings_file
 from factory_engine.stepkit.kit import Kit, inputs, write_evidence
@@ -191,7 +192,7 @@ def end(ins: dict[str, Any], cwd: Path) -> None:
         dirt = _dirt(record.get("dirt"))
     except (OSError, ValueError, AttributeError):
         return
-    if pid > 1:
+    if pid > 1 and record.get("started") and leftovers.started(pid) == record["started"]:
         stop(pid)
     restore_rewrites(
         cwd, dirt
@@ -222,7 +223,8 @@ def begin(ins: dict[str, Any], cwd: Path, env: Mapping[str, str] | None = None) 
         return {"appError": bad}
     # what the start rewrote (a dev server touching AGENTS.md), with the content it left there
     dirt = {p: blob(cwd, p) for p in sorted(tracked_dirty(cwd) - was)}
-    file.write_text(json.dumps({"pid": got.pid, "port": got.port, "url": got.url, "dirt": dirt}))
+    file.write_text(json.dumps({"pid": got.pid, "started": leftovers.started(got.pid),
+                                "port": got.port, "url": got.url, "dirt": dirt}))  # fmt: skip
     if dirt:  # survives `end`: the record that tells an exact rewrite from the builder's edit
         keep = file.with_name(DIRT_FILE)
         old = _dirt(_load(keep))

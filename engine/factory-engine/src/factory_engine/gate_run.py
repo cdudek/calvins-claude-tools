@@ -138,7 +138,7 @@ def run_shell(
         stderr=subprocess.STDOUT, text=True, start_new_session=True,
     )  # fmt: skip
     if pgfile:
-        pgfile.write_text(str(p.pid))
+        pgfile.write_text(f"{p.pid} {leftovers.started(p.pid)}")
     try:
         text, _ = p.communicate(timeout=timeout)
         if p.returncode and (note := missing(env, cwd)):
@@ -339,9 +339,12 @@ def job_state(jobdir: Path) -> tuple[str, dict[str, Any], str]:
 
 
 def reap(jobdir: Path) -> None:
-    """Kill the process group a crashed worker left behind, before the run starts again."""
+    """Kill the process group a crashed worker left behind, before the run starts again: only while
+    its leader is the process that was noted."""
     try:
-        os.killpg(int((jobdir / "pgid").read_text()), signal.SIGKILL)
+        pid, _, since = (jobdir / "pgid").read_text().partition(" ")
+        if since and leftovers.started(int(pid)) == since:
+            _killpg(int(pid))
     except (OSError, ValueError):
         pass
 
