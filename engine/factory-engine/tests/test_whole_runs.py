@@ -54,3 +54,36 @@ def test_the_same_old_failure_on_both_sides_counts_only_for_whole_runs(
 def test_an_old_failure_that_speaks_of_an_option_stays_an_old_failure(tmp_path: Path) -> None:
     f = candidate(tmp_path, "echo \"FAILED t.py::cli - says 'unknown option --n'\"; exit 1")
     assert gate_run.settle(f.gate()).lines == ["GATE tests PRE-EXISTING s0"]
+
+
+# ---- a base whose setup failed or was cut off is no base ----
+
+
+def test_a_failed_setup_of_the_base_compares_nothing_for_any_suite(tmp_path: Path) -> None:
+    red = f"{OLD}; exit 1"
+    f = candidate(tmp_path, red, red, setup="false")
+    for _ in range(2):  # and looking again does not make it ready
+        res = gate_run.settle(f.gate())
+        assert res.code == 1 and len([x for x in res.lines if "setup `false` failed" in x]) == 2
+    assert not [r for r in f.leg.records() if r.get("side") == "base"]
+
+
+def test_a_base_whose_setup_was_cut_off_is_set_up_again(tmp_path: Path) -> None:
+    f = candidate(tmp_path, f"{OLD}; exit 1", setup=f"echo x >> {tmp_path}/setups")
+    base = gate_run.baseline_path(f.gate())
+    git(f.repo, "worktree", "add", "-q", "--detach", str(base), f.target)  # nothing says it is
+    assert gate_run.settle(f.gate()).code == 0
+    assert (tmp_path / "setups").read_text() == "x\n"
+
+
+def test_a_base_with_no_project_yet_has_nothing_to_set_up(tmp_path: Path) -> None:
+    none = "test -e package.json || { echo 'ENOENT: open package.json'; exit 1; }"
+    f = candidate(tmp_path, none, setup=none)
+    assert gate_run.settle(f.gate()).lines == ["GATE tests PRE-EXISTING s0"]
+
+
+def test_a_setup_retry_that_fails_too_starts_no_suite_again(tmp_path: Path) -> None:
+    lacks = f"echo x >> {tmp_path}/ran; echo 'Cannot find module left-pad'; exit 1"
+    f = candidate(tmp_path, lacks, setup="false")
+    res = gate_run.settle(f.gate())
+    assert res.environment and (tmp_path / "ran").read_text() == "x\n"

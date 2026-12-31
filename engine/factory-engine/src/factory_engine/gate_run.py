@@ -45,7 +45,7 @@ from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, milestone_of
 from factory_engine.stepkit.receipts import merged
 from factory_engine.stepkit.receipts import outcome as task_outcome
-from factory_engine.tasks import NO_PROJECT, env_failure, milestone_scope, repin
+from factory_engine.tasks import NO_PROJECT, env_failure, milestone_scope, no_project, repin
 from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline; `suites[].timeout` names another
@@ -588,33 +588,49 @@ def baseline_path(g: Gate) -> Path:
     return g.root / ".worktrees" / task_name(g, "baseline")
 
 
+def ready_note(g: Gate, wt: Path) -> Path:
+    """Says that this setup went through in `wt`; it lies in git's folder of that worktree, so it
+    goes with it."""
+    at = Path(_out(wt, "rev-parse", "--path-format=absolute", "--git-dir"))
+    return at / f"factory-setup-{ledger.digest(setup_command(g.plan))[:12]}"
+
+
 def run_setup(g: Gate, wt: Path) -> bool:
     """True when the plan has no `setup` or it succeeds in `wt` (the owner-approved plan's own
-    command, so running it adds no trust)."""
+    command, so running it adds no trust), or its tool finds no project there to set up yet."""
     setup = setup_command(g.plan)
     if not setup:
         return True
     with heavy_slot(g.top, "setup"):
-        return run_shell(setup, wt, TEST_TIMEOUT, job_env(wt))[0] == 0
+        rc, _, text = run_shell(setup, wt, TEST_TIMEOUT, job_env(wt))
+        ok = rc == 0 or no_project(text, wt)
+        if ok:
+            ready_note(g, wt).touch()
+        else:
+            ready_note(g, wt).unlink(missing_ok=True)
+        return ok
 
 
 def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
     """(path, None) of the detached baseline worktree at the target with `setup` run (kept when it
-    exists: a detached run may still be using it), else (path, why it failed)."""
-    path = baseline_path(g)
+    exists: a detached run may still be using it), else (path, why it failed). One whose setup
+    failed or was cut off is no base: the setup runs again before anything is compared with it."""
+    path, setup = baseline_path(g), setup_command(g.plan)
     if path.exists():
         if why := leftovers.why_no_git(path):
             return path, why
         if _out(path, "rev-parse", "HEAD") == _out(g.top, "rev-parse", f"{target}^{{commit}}"):
-            return path, None
+            if not setup or ready_note(g, path).exists():
+                return path, None
         # an interrupted run left it at an older target; a job in there ends as `stale`
-        if not leftovers.drop(g.top, path):
+        elif not leftovers.drop(g.top, path):
             return path, f"the baseline worktree {path} is at another base and cannot be removed"
     # the turn first: a stop in the wait must not leave a baseline without its setup
-    with heavy_slot(g.top, "setup") if setup_command(g.plan) else contextlib.nullcontext():
-        code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), target)
-        if code:
-            return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
+    with heavy_slot(g.top, "setup") if setup else contextlib.nullcontext():
+        if not path.exists():
+            code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), target)
+            if code:
+                return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
         ready = run_setup(g, path)
     if not ready:
         return path, f"setup `{g.plan.get('setup')}` failed in the baseline worktree {path}"
@@ -916,9 +932,8 @@ def retry_setup(g: Gate, name: str, side: str, code: str | None, target: str) ->
         return False
     mark.parent.mkdir(parents=True, exist_ok=True)
     mark.write_text("1")
-    wt = g.top if side == "candidate" else ensure_baseline(g, target)[0]
-    run_setup(g, wt)
-    return True
+    wt, why = (g.top, None) if side == "candidate" else ensure_baseline(g, target)
+    return not why and run_setup(g, wt)
 
 
 def suites_of(g: Gate) -> list[dict[str, Any]]:
