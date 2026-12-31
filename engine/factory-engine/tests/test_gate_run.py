@@ -676,10 +676,10 @@ def test_a_checkout_that_moved_under_the_run_records_nothing(tmp_path: Path) -> 
     f = Fixture(tmp_path, [])
     g = f.gate()
     move = "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m moved"
-    assert gate_run.checkpoint(g, "moving", move, "candidate", f.repo) is None  # launched
+    assert gate_run.checkpoint(g, "moving", move, "candidate", f.repo, f.target) is None  # launched
     jobs = list(g.jobs_dir.iterdir())
     assert wait_for(lambda: gate_run.job_state(next(d for d in jobs if d.is_dir()))[0] == "done")
-    assert gate_run.checkpoint(g, "moving", move, "candidate", f.repo) is None  # stale: dropped
+    assert gate_run.checkpoint(g, "moving", move, "candidate", f.repo, f.target) is None  # stale: dropped
     assert not [r for r in f.leg.records() if r["t"] == "checkpoint"]
     assert not [d for d in g.jobs_dir.iterdir() if d.is_dir()]  # the next call starts it again
 

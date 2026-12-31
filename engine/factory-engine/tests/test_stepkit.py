@@ -111,6 +111,7 @@ class _FakeGate:
     top = Path(".")
     plan: dict[str, Any] = {}
     live: set[Path] = set()
+    release = True  # a milestone's own checks come first: `test_check_order`
 
     def code(self, wt: Path) -> str:
         return "c0de"

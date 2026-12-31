@@ -76,7 +76,7 @@ from factory_engine.stepkit import (
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
-from factory_engine.stepkit.checks import NOT_CODE, configured, spec_ids
+from factory_engine.stepkit.checks import NOT_CODE, configured, output_file, spec_ids
 from factory_engine.stepkit.findings import FIX_TOUCHES, blocks, finding_files, findings_of
 from factory_engine.stepkit.kit import Kit, Shell, write_evidence
 from factory_engine.stepkit.plan import next_requirement
@@ -1167,6 +1167,12 @@ def _landed(kind: str, task: str) -> Result:
                   log=f"{task} had landed when the engine stopped")  # fmt: skip
 
 
+def _whole_output(env: NativeEnv, ins: dict[str, Any], ms: str, cwd: Path) -> str:
+    file = cwd / output_file(str((ins.get("change") or {}).get("slug") or ""), ms)
+    head, _, text = (file.read_text() if file.is_file() else "").partition("\n")
+    return f"\n\nTheir whole output:\n{text}" if head and head == task_head(env, cwd) else ""
+
+
 def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPort) -> Result:
     ins, ms, cwd = call.inputs, m["id"], cwd_of(call, env)
     tasks.settle_merged()
@@ -1174,6 +1180,9 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
         mark_retry(tasks, ms, ins["retry"])
     kind = str(ins.get("kind", "builder"))
     log = ins.get("log")
+    cheap = kind == "suites" and str(log).startswith(told.CHECKS_FAILED)
+    if cheap:  # the suites step ran the project's checks before `verify` did: the same repair
+        kind = "bug"
     if kind in ("bug", "gap"):  # whatever the flow binds: the checker's own answer stays out
         log = told.order(str(log or ""), tasks.records(), ms)
     what = (log if isinstance(log, str) else str(log))[:200]
@@ -1247,6 +1256,8 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
     if kind in ("suites", "gap"):  # tests another task committed, left to these suites
         left = [r for r in deferred(tasks.records(), None if ins.get("milestones") else ms)]
         files = sorted({*files, *(f for r in left for f in r.get("files") or [])})
+    if cheap:  # to read, after the files are settled: a longer text names no more of them
+        log = f"{log}{_whole_output(env, ins, ms, cwd)}"
     if kind == "conflict" and call.since and receipts.outcome(
         tasks.records(), ms, task
     ) == "accepted":  # fmt: skip

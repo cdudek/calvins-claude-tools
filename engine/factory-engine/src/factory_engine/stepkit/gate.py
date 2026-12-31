@@ -1,6 +1,9 @@
 """gate-suites and gate-receipt (A1-1), over `gate_run`.
 
-gate-suites runs integrity, the rule test and the plan's suites on the candidate and the base
+gate-suites first runs the project's own checks (format, types, structure) on a milestone, so what
+a merge or a repair broke is said in minutes; they still run where they always did, in `verify`, and
+only a failure counts here. The repair is the one `verify` asks for (`native._fix_round`). Then it
+runs integrity, the rule test and the plan's suites on the candidate and the base
 (detached jobs, checkpointed by input) and waits for them inside the step: a resume finds a job by
 its input and goes on waiting. It returns `pending` with a job id and a deadline only when nothing
 is left to wait for and still no verdict (A1-10), and `environment` when a suite failed for the
@@ -19,11 +22,14 @@ from __future__ import annotations
 from typing import Any
 
 from factory_engine import gate_run
-from factory_engine.stepkit import receipts
+from factory_engine.plancheck import setup_command
+from factory_engine.stepkit import checks, receipts, told, verify
 from factory_engine.stepkit.adr import adr_problems
-from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
+from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result, write_evidence
 
 JOB_WINDOW = 960.0  # one detached suite has a 900 s limit, or the plan's own
+CHEAP_RED = 2  # a code of its own: gate-receipt takes a suites result only when it is 0 or 1
+FULL = 30_000  # characters of the checks' whole output a repair gets to read
 PENDING = 3  # the gate's code while a detached run is live
 
 
@@ -33,9 +39,28 @@ def window(g: gate_run.Gate) -> float:
     return max([JOB_WINDOW, *(t + 60.0 for t in limits)])
 
 
+def cheap_red(doc: dict[str, Any], kit: Kit, g: gate_run.Gate) -> str:
+    """What `verify` would say of the project's checks when they are red on this candidate, else ""
+    (also when their environment is broken: `verify` says so). The whole output goes into a file."""
+    leg = dict(inputs(doc).get("change") or {})
+    head = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip()
+    out = checks.run_checks(
+        kit, head, str(leg.get("approved") or ""), setup_command(g.plan) or "",
+        verify.known_red_of(kit, leg), fresh=True,
+    )  # fmt: skip
+    if out.ok or out.env:
+        return ""
+    write_evidence(kit.cwd, checks.output_file(g.slug, g.mid), f"{head}\n{out.tails(FULL)}\n")
+    return f"{told.CHECKS_FAILED} {out.tails()}"
+
+
 def suites_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     m = milestone_of(doc)
     g = gate_run.Gate.from_doc(doc, kit)
+    sha = g.code(g.top)
+    if not g.release and (red := cheap_red(doc, kit, g)):
+        out = {"code": CHEAP_RED, "failed": ["checks"], "pending": False, "environment": False}
+        return result(output={**out, "sha": sha}, log=red)
     r = gate_run.settle(g)
     sha = g.code(g.top)
     out = {
