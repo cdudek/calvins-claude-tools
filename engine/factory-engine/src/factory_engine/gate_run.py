@@ -22,6 +22,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -45,7 +46,7 @@ from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, milestone_of
 from factory_engine.stepkit.receipts import merged
 from factory_engine.stepkit.receipts import outcome as task_outcome
-from factory_engine.tasks import NO_PROJECT, env_failure, milestone_scope, repin
+from factory_engine.tasks import NO_PROJECT, env_failure, milestone_scope, no_project, repin
 from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline; `suites[].timeout` names another
@@ -58,6 +59,15 @@ ENV_FAIL = re.compile(
     r"|error while loading shared libraries",
     re.I,
 )
+
+
+# what a kept result means; another number makes every older one run again
+RESULTS = 2  # 2: a run that a signal ended is no comparison, and the base's setup went through
+
+
+def by_signal(rc: int) -> bool:
+    """A signal ended the run (a shell around it says 128 and the signal's number)."""
+    return rc < 0 or 128 < rc < 160
 
 
 def suite_timeout(suite: Any) -> int:
@@ -585,26 +595,81 @@ def run_setup(g: Gate, wt: Path) -> bool:
         return run_shell(setup, wt, TEST_TIMEOUT, job_env(wt))[0] == 0
 
 
+# a package manager does nothing at all without its project file
+MANAGERS = ("npm", "pnpm", "yarn", "bun", "cargo", "go")
+
+
+def nothing_to_set_up(g: Gate, wt: Path) -> bool:
+    """After a failed setup: it failed only because the base has no project yet. Known for sure
+    when it is one command, or a chain of `&&`, that begins with a package manager, and this first
+    command alone says so: then nothing after it ran."""
+    lex = shlex.shlex(setup_command(g.plan) or "", posix=False, punctuation_chars=True)
+    lex.whitespace_split, lex.commenters = True, ""
+    try:
+        words = list(lex)
+    except ValueError:  # an open quote
+        return False
+    odd = [w for w in words if w != "&&" and (set(w) <= set(lex.punctuation_chars) or "`" in w)]
+    if not words or words[0] not in MANAGERS or odd or "\n" in str(setup_command(g.plan)):
+        return False
+    first = " ".join(words[: words.index("&&")] if "&&" in words else words)
+    with heavy_slot(g.top, "setup"):
+        rc, late, text = run_shell(first, wt, TEST_TIMEOUT, job_env(wt))
+    return rc != 0 and not late and not by_signal(rc) and no_project(text, wt)
+
+
+def commit_of(g: Gate, target: str) -> str:
+    return _out(g.top, "rev-parse", "--verify", "--quiet", f"{target}^{{commit}}")
+
+
+def ready_note(g: Gate, wt: Path) -> Path:
+    """Holds the commit this setup went through on. It lies in git's own folder of the worktree
+    `wt`, so it goes with it."""
+    at = Path(_out(wt, "rev-parse", "--path-format=absolute", "--git-dir"))
+    return at / f"factory-setup-{ledger.digest(setup_command(g.plan))[:12]}"
+
+
+def is_ready(g: Gate, wt: Path, commit: str) -> bool:
+    note = ready_note(g, wt)
+    return bool(commit) and _out(wt, "rev-parse", "HEAD") == commit and (
+        not setup_command(g.plan) or (note.is_file() and note.read_text() == commit)
+    )  # fmt: skip
+
+
 def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
     """(path, None) of the detached baseline worktree at the target with `setup` run (kept when it
-    exists: a detached run may still be using it), else (path, why it failed)."""
-    path = baseline_path(g)
+    exists: a detached run may still be using it), else (path, why it failed). One whose setup
+    failed or was cut off is no base: the setup runs again before anything is compared with it."""
+    path, setup, commit = baseline_path(g), setup_command(g.plan), commit_of(g, target)
+    if not commit:
+        return path, f"the base {target} is no commit here"
     if path.exists():
         if why := leftovers.why_no_git(path):
             return path, why
-        if _out(path, "rev-parse", "HEAD") == _out(g.top, "rev-parse", f"{target}^{{commit}}"):
+        if is_ready(g, path, commit):
             return path, None
-        # an interrupted run left it at an older target; a job in there ends as `stale`
-        if not leftovers.drop(g.top, path):
-            return path, f"the baseline worktree {path} is at another base and cannot be removed"
-    # the turn first: a stop in the wait must not leave a baseline without its setup
-    with heavy_slot(g.top, "setup") if setup_command(g.plan) else contextlib.nullcontext():
-        code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), target)
-        if code:
-            return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
-        ready = run_setup(g, path)
-    if not ready:
-        return path, f"setup `{g.plan.get('setup')}` failed in the baseline worktree {path}"
+    # the turn first: a stop in the wait must not leave a baseline without its setup. The folder
+    # and its commit are looked at again under it: they can change while this waits
+    with heavy_slot(g.top, "setup") if setup else contextlib.nullcontext():
+        if path.exists():
+            if why := leftovers.why_no_git(path):
+                return path, why
+            if is_ready(g, path, commit):
+                return path, None
+            # an interrupted run left it at an older target; a job in there ends as `stale`
+            if _out(path, "rev-parse", "HEAD") != commit and not leftovers.drop(g.top, path):
+                return path, f"the baseline worktree {path} is at another base and stays there"
+        if not path.exists():
+            code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), commit)
+            if code:
+                return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
+        ready_note(g, path).unlink(missing_ok=True)  # only a setup that went through brings it back
+        if not run_setup(g, path) and not nothing_to_set_up(g, path):
+            return path, f"setup `{g.plan.get('setup')}` failed in the baseline worktree {path}"
+        if _out(path, "rev-parse", "HEAD") != commit:
+            return path, f"the baseline worktree {path} moved to another commit during its setup"
+        if setup:
+            ready_note(g, path).write_text(commit)
     return path, None
 
 
@@ -756,7 +821,7 @@ def place_of(
     # another limit is another run: a TIMEOUT under the old one says nothing under the new one
     limit = [timeout] if timeout != TEST_TIMEOUT else []
     (_, code, tree), recs = at, g.records()
-    inputs = ledger.digest(name, cmd, g.plan.get("setup", ""), *limit, tree, target)
+    inputs = ledger.digest(name, cmd, g.plan.get("setup", ""), *limit, RESULTS, tree, target)
     key = (name, side, code, inputs, flaky_count(recs, g.mid, name))
     since = [int(r.get("n", 0)) for r in recs if r.get("t") == "resume"]
     return key, job_of(g, key, sorted(since))
@@ -776,6 +841,8 @@ def checkpoint(
     """The ledger checkpoint of `cmd` on this side at this code SHA: read it, else start the
     detached run (once; a lost one again) and return None while it runs."""
     head, code, tree = at = reading(g, wt)  # once: the key and the job are of the same commit
+    if side == "base" and head != commit_of(g, target):
+        return None  # another commit stands there now: the next look sets the base up again
     if code is None:
         return None
     recs = g.records()
@@ -812,7 +879,7 @@ def checkpoint(
     rec = {
         "t": "checkpoint", "suite": name, "side": side, "codeSha": code, "inputHash": inputs,
         "nonce": nonce, "result": result, "ids": ids,
-        "partial": result == "FAIL" and compare.partial(text),
+        "partial": result == "FAIL" and (by_signal(res["rc"]) or compare.partial(text)),
         "errs": compare.error_lines(text, wt) if result == "FAIL" else [],
         "tail": "\n".join(text.splitlines()[-40:])[-6000:], **({"env": True} if env else {}),
     }  # fmt: skip
@@ -829,7 +896,7 @@ def judge(cand: dict[str, Any], base: dict[str, Any]) -> tuple[str, str]:
     if base["result"] == "PASS":
         return "fail", ""
     if cand.get("partial") or base.get("partial"):
-        return "inconclusive", "the output is a partial failure list (a fail-fast run)"
+        return "inconclusive", "a run broke off or stopped at its first failure"
     if any(k.startswith(("goname:", "heading:")) for k in cand["ids"]):
         return "inconclusive", "a test failure came with no location or message"
     if NO_PROJECT.search(cand.get("tail", "")) and NO_PROJECT.search(base.get("tail", "")):
@@ -936,9 +1003,13 @@ def retry_setup(g: Gate, name: str, side: str, code: str | None, target: str) ->
         return False
     mark.parent.mkdir(parents=True, exist_ok=True)
     mark.write_text("1")
-    wt = g.top if side == "candidate" else ensure_baseline(g, target)[0]
-    run_setup(g, wt)
-    return True
+    if side == "candidate":
+        run_setup(g, g.top)
+        return True
+    bw = baseline_path(g)
+    if bw.exists() and not leftovers.why_no_git(bw):
+        ready_note(g, bw).unlink(missing_ok=True)
+    return ensure_baseline(g, target)[1] is None
 
 
 def suites_of(g: Gate) -> list[dict[str, Any]]:
