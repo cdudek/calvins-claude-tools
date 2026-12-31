@@ -781,11 +781,12 @@ def flaky_count(
     )  # fmt: skip
 
 
-def repeats(recs: list[dict[str, Any]], ms: str, key: tuple[Any, ...]) -> list[dict[str, Any]]:
-    """The repeats of one side alone since the latest resume, after its own time limit or critical
-    memory pressure. `key`: suite, side, code and inputs. One for each: the second failure
-    counts."""
-    since = resumed(recs)
+def repeats(
+    recs: list[dict[str, Any]], ms: str, key: tuple[Any, ...], since: int = 0
+) -> list[dict[str, Any]]:
+    """The repeats of one side alone, after its own time limit or critical memory pressure. `key`:
+    suite, side, code and inputs. One for each and resume (`since`): the second failure counts. A
+    resume gives a new repeat, it never makes the old one unseen."""
     return [
         r for i, r in enumerate(recs, 1)
         if r.get("t") == "attempt" and r.get("repeat") and r.get("M") == ms and i > since
@@ -1032,7 +1033,9 @@ def repeat_once(g: Gate, row: dict[str, Any], timeout: int) -> bool:
         return False
     key = {k: row.get(k) for k in ("side", "codeSha", "inputHash")}
     name = row["suite"]
-    if row.get("unsteady") or repeats(recs, g.mid, (name, *key.values())):
+    if row.get("unsteady") or repeats(
+        recs, g.mid, (name, *key.values()), resumed(recs)
+    ):
         return False
     g.kit.change.add(
         {"t": "attempt", "kind": "flaky", "repeat": True, "M": g.mid, "name": name, **key,
@@ -1087,11 +1090,9 @@ def check_one(
         return "pending", "repeated", []
     if base["result"] == "TIMEOUT":
         return "fail", said("no comparison: the base ran out of its limit twice"), tail
-    if (
-        base["result"] == "FAIL" and not base["ids"] and new_check.UNKNOWN.search(base["tail"])
-        and not new_check.UNKNOWN.search(cand["tail"])
-    ):  # fmt: skip
-        return "fail", said("new, no comparison: the base does not know an option of it"), tail
+    # also when the candidate says the same: a check neither side knows has passed nowhere
+    if base["result"] == "FAIL" and not base["ids"] and new_check.UNKNOWN.search(base["tail"]):
+        return "fail", said("new, no comparison: the base does not know this check"), tail
     verdict, note = judge(cand, base)
     if verdict == "inconclusive" and cand.get("repeated"):
         verdict = "fail"  # it had its second run

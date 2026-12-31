@@ -15,10 +15,10 @@ _NPM = ("npm", "pnpm", "yarn", "bun")
 _SHELL = {"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "[",
           "[[", "test", "!", "{", "}", "(", ")"}  # fmt: skip  # logic, not a check it runs
 _OPTION = re.compile(r"^--([a-z][\w-]*)", re.I)
-# the runner did not know an option: it never got as far as a test
+# the runner did not know the script or an option: it never got as far as a test
 UNKNOWN = re.compile(
     r"unknown (?:option|argument|flag)|unrecogni[sz]ed (?:option|argument)|no such option"
-    r"|ERR_PARSE_ARGS_UNKNOWN_OPTION|unexpected argument '--",
+    r"|missing script|ERR_PNPM_NO_SCRIPT|ERR_PARSE_ARGS_UNKNOWN_OPTION|unexpected argument '--",
     re.I,
 )
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -271,6 +272,14 @@ def test_the_first_answer_of_the_base_says_new_where_the_files_do_not(tmp_path: 
     assert ran(tmp_path) == ["look", "look"]  # one look at the base, no second round for both
 
 
+@pytest.mark.parametrize("said", ["Unknown option '--numbers'", 'npm error Missing script: "look"'])
+def test_a_check_that_neither_side_knows_is_no_pass(tmp_path: Path, said: str) -> None:
+    f = Fixture(tmp_path, [suite(f"printf '%s\\n' {shlex.quote(said)}; exit 1", "look")])
+    f.commit("b.txt")
+    res = gate_run.settle(f.gate())
+    assert res.code == 1 and "new, no comparison" in res.lines[0], res.lines
+
+
 def test_what_is_new_is_read_from_the_files_alone(tmp_path: Path) -> None:
     f = Fixture(tmp_path, [], files={"package.json": '{"scripts": {"old": "sh old.sh"}}',
                                      "old.sh": "--pkg"})  # fmt: skip
@@ -308,6 +317,21 @@ def test_a_time_limit_is_repeated_once_and_shown(tmp_path: Path) -> None:
     res = gate_run.settle(f.gate())
     assert res.code == 1 and "green only when repeated, twice in this run" in res.lines[0]
     assert gate_run.settle(f.gate()).code == 1  # it stays one
+    f.leg.add({"t": "resume", "M": "M1"})  # also after the owner's resume on the same code
+    assert gate_run.settle(f.gate()).code == 1
+
+
+def test_a_repeated_pass_is_still_shown_as_one_after_a_resume(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [limited(SLOW_ONCE.format(t=tmp_path, m="m"))])
+    f.commit("b.txt")
+    while gate_run.evaluate(f.gate()).pending and not list(tmp_path.glob("m")):
+        f.wait_jobs()
+    f.wait_jobs()
+    gate_run.evaluate(f.gate())  # the limit is on record and the repeat was asked for
+    f.leg.add({"t": "resume", "M": "M1"})
+    f.wait_jobs()
+    res = gate_run.settle(f.gate())
+    assert res.code == 0 and "repeated" in res.checks["slow"]
 
 
 def test_the_second_time_limit_counts_and_gets_no_third_run(tmp_path: Path) -> None:

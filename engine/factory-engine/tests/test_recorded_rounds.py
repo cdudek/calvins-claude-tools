@@ -4,7 +4,9 @@ and so how long the checks take.
 
 What the record does not hold: round 7 (it was stopped and has no end), the load of the machine, and
 a repeat after a time limit where the old gate made none (taken as a pass of the suite's usual
-length). The repairs are taken as they were: fewer rounds are not claimed."""
+length). The base never moves here, so its results are read again where the record ran them again.
+The repairs are taken as they were, and that makes the time after a best case: a suite that is held
+back can hide a failure, which would come up one round later. The test counts those."""
 
 from __future__ import annotations
 
@@ -47,6 +49,7 @@ class Replay:
         self.left: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.ran: dict[int, list[tuple[str, str]]] = defaultdict(list)
         self.minutes: dict[int, float] = defaultdict(float)
+        self.later: dict[int, list[str]] = {}  # red on record, not started here
         self.passed_cheap = False
         monkeypatch.setattr(gate_run, "launch_job", self.launch)
         monkeypatch.setattr(gate_run, "run_setup", lambda *a: True)
@@ -87,6 +90,9 @@ class Replay:
             self.f.commit(f"repair-{r['round']}")
             self.passed_cheap = False
         out = gate.suites_run(self.f.doc, self.f.kit)
+        seen = {s for s, _ in self.ran[r["round"]]}
+        red = {j["suite"] for j in r["jobs"] if j["side"] == "candidate" and j["result"] != "pass"}
+        self.later[r["round"]] = sorted(red - seen)
         return str(gate.suites_eval(out, self.f.kit)["outcome"])
 
 
@@ -103,7 +109,8 @@ def test_the_recorded_rounds_cost_a_third_less_and_none_turns_green(
               f"without the sleep {(before - SLEPT) / 60:.1f} h and {(after - SLEPT) / 60:.1f} h")  # fmt: skip
         for r in ROUNDS:
             n, was = r["round"], sum(j["minutes"] for j in r["jobs"])
-            print(f"  round {n}: {was:.0f} -> {replay.minutes[n]:.0f} min, {came.get(n)}")
+            print(f"  round {n}: {was:.0f} -> {replay.minutes[n]:.0f} min, {came.get(n)}"
+                  + (f"; not seen yet: {hid}" if (hid := replay.later.get(n)) else ""))
     was = {r["round"]: r["outcome"] for r in ROUNDS}
     greener = [n for n, o in came.items() if o == "passed" and was[n] != "passed"]
     assert not greener
