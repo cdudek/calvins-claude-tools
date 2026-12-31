@@ -101,7 +101,7 @@ def test_a_base_with_no_project_yet_has_nothing_to_set_up(
 
 @pytest.mark.parametrize("setup", [
     "npm ci; exit 42", "npm ci || exit 42", "npm ci & exit 42", "npm ci\nexit 42",
-    "npm $(npm ci; exit 42)", "npm `exit 42`", "sh setup.sh", f"{NPM}", "npm 'open",
+    "npm ci $(npm ci; exit 42)", "npm ci `exit 42`", "npm exec -- sh setup.sh", "npm cinema", "sh setup.sh", f"{NPM}", "npm ci 'open",
 ])  # fmt: skip
 def test_a_setup_that_may_have_failed_for_another_reason_too_is_no_base(
     tmp_path: Path, npm: None, setup: str
