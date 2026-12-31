@@ -23,6 +23,7 @@ from factory_engine.stepkit.readiness import (
     plan_problem,
     run_preflight,
 )
+from factory_engine.tasks import mark_retry
 
 
 def status_eval(doc: dict[str, Any], allowed: tuple[str, ...], default: str) -> dict[str, Any]:
@@ -207,15 +208,12 @@ def owed_rounds(
         # only the release is granted fix rounds, and its milestone id moves as milestones join
         # it (r3: granted at M12, triaged at M13), so the grant follows the release, not the id
         if r.get("t") == "grant" and r.get("kind") == "fix-round":
-            if r.get("itemsOnly"):  # a sibling answer's items, or a grant scoped again: no round
+            if r.get("itemsOnly"):  # a sibling answer's items: no round
                 extra.append(r)
                 continue
             allow = max(allow, int(r.get("rounds") or 0)) + 1
             grants.append(r)
-    scoped = {g["narrows"]: g for g in extra if g.get("narrows")}
-    grants = [scoped.get(g.get("why"), g) for g in grants] + [
-        g for g in extra if not g.get("narrows")
-    ]
+    grants += extra
     # the newest grants cover their findings: an older grant was spent by its round, and what it
     # covered was settled then (handing it to the builder again would repeat a fixed finding)
     newest = max((int(g.get("rounds") or 0) for g in grants), default=0)
@@ -566,7 +564,7 @@ def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def refresh_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if inputs(doc).get("retry"):  # the owner's retry: the next fix gets a fresh budget
-        kit.tasks(doc).add({"t": "retry", "M": milestone_of(doc).get("id")})
+        mark_retry(kit.tasks(doc), milestone_of(doc).get("id"), inputs(doc)["retry"])
     code, head = kit.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], kit.cwd)
     if code == 0 and head.strip():  # a merge left in progress counts as a conflict (sous sync)
         return result(

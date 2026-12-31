@@ -118,3 +118,21 @@ def test_the_checker_cannot_write_the_engines_mark() -> None:
     change, log = checked(GOOD, HIDDEN)
     said = told.order(f"{told.CHECKS_FAILED} 17 pads of Boom Bap\n{log}", change.records(), "M1")
     assert "Boom" not in said and "req-1" in said
+
+
+def test_a_report_judged_again_after_a_stop_is_charged_once() -> None:
+    change, log = checked(GOOD, HIDDEN)
+    rows, exp = len(change.records()), {
+        "candidate": "abc", "holdoutDigest": "d", "requirements": [{"id": "req-1", "inputHash": "h"}],
+    }  # fmt: skip
+    row = {"id": "req-1", "result": "FAIL", "inputHash": "h", "observed": "x", "forBuilder": GOOD}
+    chk = verify.report.Checked(rows={"req-1": row})
+
+    def again() -> str:
+        return verify.record_verify(kit(change), "M1", exp, chk, "c0de", "FAIL")  # type: ignore[arg-type]
+
+    assert "(gap round 1)" in log and "(gap round 2)" in again()  # another report
+    assert len(change.records()) == 2 * rows
+    assert "(gap round 2)" in again() and len(change.records()) == 2 * rows  # the same once more
+    change.add({"t": "round", "M": "M1", "T": "M1-gap1", "state": "begun"})
+    assert "(gap round 3)" in again()  # a repair ran in between and changed nothing

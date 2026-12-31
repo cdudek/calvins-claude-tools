@@ -19,7 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cleanup, cli_go, ledger, models, repos, ui
+from factory_engine import cleanup, cli_go, ledger, models, repos, ui, waits
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.end import cmd_end, ended, free_folders, hold_folders
@@ -33,9 +33,7 @@ from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.questions import (
     ANSWERED,
     DEFAULT,
-    FIX_ROUND,
     OPEN,
-    WAIVE,
     AnswerError,
     after_answer,
     apply_answers,
@@ -43,20 +41,21 @@ from factory_engine.questions import (
     dedupe_questions,
     file_findings,
     guard_key,
+    may_retry,
     poll_answers,
     post_open,
     rebuild_never_built,
     record_answer,
     refresh_fix_offer,
-    reopen_defaulted_items,
     reopen_unjudged,
-    rescope_fix_rounds,
     start_fix_round,
     surfacer,
+    unposted,
     unwritten,
 )
 from factory_engine.record import READY, RUNNING, RunRecord, engine_revision
 from factory_engine.runs import (
+    beyond,
     current_runs,
     find_run,
     line,
@@ -69,7 +68,7 @@ from factory_engine.runs import (
 from factory_engine.schema import PARK, Flow, StepDef
 from factory_engine.start import start_run
 from factory_engine.stepkit.checks import environment_park
-from factory_engine.store import GitRefStore, Store
+from factory_engine.store import GitRefStore, Store, StoreError
 from factory_engine.trackers import (
     Tracker,
     TrackerConfig,
@@ -246,6 +245,10 @@ def cmd_run_issue(
     repos.add(repo)
     if rec.status == "done":
         free_folders(repo, run_id)  # a stop between the end and the unlock left it locked
+        if tracker is not None:  # ...or its issues as they were before the end
+            from factory_engine.close import sweep_quiet  # late, as in `run`
+
+            sweep_quiet(repo, tracker)
         print(f"{run_id}: already done")
         return 0
     if rec.status in ("blocked", PARK):
@@ -396,10 +399,8 @@ def retry_on_new_engine(repo: Path, run_id: str, store: Store, rec: RunRecord) -
     q, now = open_question(rec), engine_revision()
     was = parked_on(repo, run_id)
     retry = next((o for o in (q or {}).get("options", []) if o.get("action") == "retry"), None)
-    if q is None or retry is None or not was or was == now or guard_key(rec, q) in rec.defaulted:
-        return ""  # a default already went on this stop: one per stop, whichever comes first
-    if q.get("never") or any(o["action"] in (FIX_ROUND, WAIVE) for o in q["options"]):
-        return ""  # the owner's real choices (a paid round, shipping without a requirement)
+    if q is None or retry is None or not was or was == now or not may_retry(rec, q):
+        return ""
     try:
         record_answer(store, q["id"], retry["key"], q["digest"], by=DEFAULT)
     except AnswerError:
@@ -508,6 +509,9 @@ def _take_answers(
         raise LookupError(f"no run `{run_id}` in {repo}")
     issue = str(rec.issue.get("id") or "")
     by_comment = tracker is not None and cfg.type in COMMENT_TRACKERS
+    if tracker is not None and issue and unposted(rec):
+        # a stop between posting a question and writing that down: its replies are read below
+        rec = post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner)) or rec
     if tracker is not None and issue and by_comment:
         if not cfg.owner:
             print("note: no `owner:` under `tracker:` in factory.yaml; comment answers are ignored")
@@ -516,10 +520,6 @@ def _take_answers(
             print(f"recorded from the issue: {d}")
         for m in refused:
             print(f"refused: {m}", file=sys.stderr)
-    if n := reopen_defaulted_items(store):
-        print(f"{run_id}: {n} item questions an older engine accepted by default are asked again")
-        if tracker is not None and issue:
-            post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
     if n := dedupe_questions(store):
         print(f"{run_id}: {n} earlier question(s) about the same step are replaced by its newest")
         if tracker is not None and issue:
@@ -531,8 +531,6 @@ def _take_answers(
         )
         if tracker is not None and issue:
             post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
-    if n := rescope_fix_rounds(store):
-        print(f"{run_id}: {n} granted fix round(s) now cover only what their own question covers")
     if n := reopen_unjudged(store):
         print(f"{run_id}: {n} finding(s) closed before a review saw the fix are open again")
         if tracker is not None and issue:
@@ -575,7 +573,7 @@ def _resume_claimed(
         store.update(park)
         print(f"{run_id}: parked: {why}")
         return 1
-    if rec.status == PARK and not (environment_park(rec.reason) and not open_question(rec)):
+    if rec.status == PARK and (not environment_park(rec.reason) or waits.holds(rec)):
         print(f"{run_id}: parked: {rec.reason}")
         if q := open_question(rec):
             print(f"answer it first: factory answer {ident} {q['id']}=<option> --rev {q['digest']}")
@@ -647,7 +645,11 @@ def _resume_run(
 
 def cmd_status(repo: Path, ident: str | None, as_json: bool, now: float | None = None) -> int:
     now = now or time.time()
-    runs = list_runs(repo)
+    try:
+        runs = list_runs(repo)
+    except StoreError as e:  # not "no runs"
+        print(f"unknown: {e}", file=sys.stderr)
+        return 1
     if ident:
         runs = [
             (i, r) for i, r in runs
@@ -660,7 +662,7 @@ def cmd_status(repo: Path, ident: str | None, as_json: bool, now: float | None =
     else:
         project = repo.resolve().name
         for i, r in runs:
-            print(line(project, i, r, now, resume_command(repo, i, r)))
+            print(line(project, i, r, now, resume_command(repo, i, r), beyond(repo, i, r)))
     return 0
 
 

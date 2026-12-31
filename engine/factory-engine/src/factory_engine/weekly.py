@@ -20,16 +20,17 @@ import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from factory_engine import close, improve, metrics, prune, sample
+from factory_engine import board, close, improve, metrics, prune, sample
 from factory_engine.runs import list_runs
 from factory_engine.settings import settings_file
 from factory_engine.stepkit.kit import RealShell, Shell, json_head
-from factory_engine.trackers import Tracker, TrackerError
+from factory_engine.trackers import IssueNotFound, Tracker, TrackerError
 
 TOP = 5
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
@@ -63,8 +64,9 @@ def _new_data(repo: Path, last: float) -> bool:
 
 
 def _file_patterns(
-    tracker: Tracker, rows: list[dict[str, Any]], state: dict[str, Any], out: Callable[[str], Any]
-) -> list[str]:
+    tracker: Tracker, rows: list[dict[str, Any]], state: dict[str, Any], out: Callable[[str], Any],
+    repo: str = "",
+) -> list[str]:  # fmt: skip
     """File the top 5 patterns, skipping a pattern whose issue is still open."""
     filed: dict[str, str] = state["filed"]
     lines = []
@@ -74,18 +76,23 @@ def _file_patterns(
                 if not tracker.get(old).closed:
                     lines.append(f"open already: {old} {p['key']}")
                     continue
-            except TrackerError:
+            except IssueNotFound:
                 pass  # the issue is gone: file it again
+            except TrackerError as e:
+                lines.append(f"unknown whether {old} is open: {p['key']} ({e})")
+                continue
         level = sample.suggest(p["key"])[0]
         ev = "\n".join(f"- **{e['run']}:** {e['where']}: {e['quote']}" for e in p["evidence"][:5])
         body = (
+            f"{board.mark_of('weekly-pattern', repo, p['key'])}\n"
             f"## Pattern\n\n- **Key:** `{p['key']}`\n- **Class:** {p['class']}\n"
             f"- **Score:** {p['score']} ({p['count']} occurrence(s))\n"
             f"- **Runs:** {', '.join(p['runs'])}\n- **Check level:** {level}\n\n"
             f"## Evidence\n\n{ev}\n"
         )
         try:
-            issue = tracker.create(f"Weekly pattern: {p['key']}", body)
+            make = partial(tracker.create, f"Weekly pattern: {p['key']}", body)
+            issue, _ = board.once(tracker, body, make)
             tracker.set_state(issue, "ready")
         except TrackerError as e:
             out(f"weekly: could not file {p['key']}: {e}")
@@ -324,7 +331,8 @@ def cmd_weekly(
     if tracker is None:
         out("weekly: no tracker to file in; the report holds the patterns")
     proofs = closures(repo, last, shell, tracker, state)  # before filing: a refiled pattern
-    filed = _file_patterns(tracker, rows, state, out) if tracker else []  # replaces its old id
+    # replaces its old id
+    filed = _file_patterns(tracker, rows, state, out, repo.resolve().name) if tracker else []
     parts: dict[str, Any] = {
         "prune": pruned,
         "sweep": "ok" if sweep_rc == 0 else f"failed ({sweep_rc})",
@@ -339,11 +347,13 @@ def cmd_weekly(
     rel = path.relative_to(repo)
     if tracker is not None:
         try:
-            tracker.create(
-                f"Factory weekly report {date}",
+            text = (
+                f"{board.mark_of('weekly-report', repo.resolve().name, str(last))}\n"
                 f"## Report\n\n- **File:** `{rel}`\n- **Patterns filed:** {len(filed)}\n"
-                f"- **Closures proven:** {sum(1 for c in proofs if c['ok'])} of {len(proofs)}\n",
+                f"- **Closures proven:** {sum(1 for c in proofs if c['ok'])} of {len(proofs)}\n"
             )
+            make = partial(tracker.create, f"Factory weekly report {date}", text)
+            board.once(tracker, text, make)
         except TrackerError as e:
             out(f"weekly: could not file the report issue: {e}")
     state["last"] = now

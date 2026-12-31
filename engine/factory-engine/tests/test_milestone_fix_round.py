@@ -143,7 +143,7 @@ def test_a_runs_one_builder_round_with_the_finding_then_one_fresh_check(world: W
     assert world.resume([ux("passed")], "handoff") == ROUND
     brief = next(c for c in world.ports.agent_calls() if c.step == "fix-ux")
     assert REMEDY in brief.inputs["log"]
-    assert brief.inputs["retry"] is True  # a fresh attempt budget, or the fix stops at once
+    assert brief.inputs["retry"]  # a fresh attempt budget, or the fix stops at once
     assert world.record().status == "done"
     # the round is the milestone's: the release is not granted a second one for it
     assert not [r for r in ledger.read(world.repo, "chg") if r.get("kind") == "fix-round"]

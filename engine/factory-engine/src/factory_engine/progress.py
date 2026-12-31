@@ -12,8 +12,9 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from factory_engine import ledger, naming
+from factory_engine import ledger, naming, waits
 from factory_engine.record import RunRecord, now_utc
+from factory_engine.stepkit import standing
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Tracker, TrackerError
 
@@ -171,9 +172,10 @@ def run_comment(
 
 def milestone_comment(
     mid: str, plan_ms: Mapping[str, Any], child: RunRecord | None,
-    task_titles: Mapping[str, str], run: RunRecord, updated: str,
+    task_titles: Mapping[str, str], run: RunRecord, updated: str, again: str = "",
 ) -> str:  # fmt: skip
-    """What one milestone issue shows: its tasks, the verify result, merged or waiting."""
+    """What one milestone issue shows: its tasks, the verify result, merged or waiting. `again`: why
+    it was reopened after its merge."""
     built = child is not None and (
         child.status == "done" or (child.visits.get("build") and child.current != "build")
     )
@@ -186,7 +188,7 @@ def milestone_comment(
     if run.issue.get("released"):
         where = f"Released in #{run.issue['released']}"
     elif child is not None and child.status == "done":
-        where = "Merged into the run; waiting for the release"
+        where = f"Reopened: {again}" if again else "Merged into the run; waiting for the release"
     elif child is None:
         where = "Not started"
     elif child.status in ("blocked", "park"):
@@ -229,6 +231,10 @@ def _events(
             why = plain_reason(rec.reason).rstrip(".")
             text = f"Stopped: {why}. Waiting for you: #{q['issue']}."
             out.append((f"stopped:{q['id']}", text))
+    if waits.itself(rec.waits) and not open_q and rec.status in ("blocked", "park"):
+        n = len(rec.went_on)  # the same stop after it went on once is told again
+        text = f"Stopped: {plain_reason(rec.reason).rstrip('.')}. No answer needed."
+        out.append((f"waits:{rec.waits['at']}:{rec.waits['why'][:60]}:{n}", text))
     return out
 
 
@@ -305,7 +311,11 @@ def refresh(store: Store, tracker: Tracker, rec: RunRecord, issue: str) -> None:
         except TrackerError:
             digest = str(rec.issue.get("status") or "")
         for mid, cid in run_kids.items():
-            text = milestone_comment(mid, plan_ms.get(mid, {}), kids.get(mid), ttitles, rec, when)
+            now = standing.milestone(records, mid)
+            again = now.why if now.state == standing.REOPENED else ""
+            text = milestone_comment(
+                mid, plan_ms.get(mid, {}), kids.get(mid), ttitles, rec, when, again
+            )
             sig = hashlib.sha256(text.encode()).hexdigest()[:12]
             if mdigests.get(mid) == sig:
                 continue

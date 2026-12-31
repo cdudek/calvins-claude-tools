@@ -111,13 +111,23 @@ class RunRecord:
     issue: dict[str, Any] = field(default_factory=dict)  # the tracker issue: {"id": ...}
     questions: list[dict[str, Any]] = field(default_factory=list)  # asked of the owner (D9)
     defaulted: list[str] = field(default_factory=list)  # stops the engine already took a default on
+    waits: dict[str, Any] = field(default_factory=dict)  # what its stop waits for (waits.py)
+    went_on: list[str] = field(default_factory=list)  # changes it was taken up again for by itself
     lease: dict[str, Any] = field(default_factory=dict)  # repos.lease() of the process running it
     started: float = 0.0  # epoch seconds at GO
     intake: float = 0.0  # epoch seconds when the owner's request was first taken (0: not known)
     off: list[str] = field(default_factory=list)  # stations switched off for this run (L2)
     retro: dict[str, Any] = field(default_factory=dict)  # written by code when the run ends
+    # the id of an owner's retry that no build, refresh or fix step has put in the ledger yet
+    retrying: str = ""
+    # step -> how many of its `visits` only took up one the engine was stopped in
+    restarts: dict[str, int] = field(default_factory=dict)
     reopened: bool = False  # the owner answered a stop with a retry; the next resume consumes it
     engine: str = field(default_factory=engine_revision)  # package version + engine source SHA
+
+    def spent(self, step: str) -> int:
+        """The visits of a step that count: one started over after a stop is still the same."""
+        return max(0, self.visits.get(step, 0) - self.restarts.get(step, 0))
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True, indent=1) + "\n"

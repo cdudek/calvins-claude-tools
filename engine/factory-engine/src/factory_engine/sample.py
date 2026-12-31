@@ -15,10 +15,11 @@ import subprocess
 import time
 from collections import Counter
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from factory_engine import naming
+from factory_engine import board, naming
 from factory_engine.stepkit.kit import RealShell, Shell
 from factory_engine.stepkit.publish import SAMPLE_LABEL, section
 from factory_engine.trackers import Tracker
@@ -180,20 +181,20 @@ def file_could_be_checks(repo: Path, report: str, tracker: Tracker) -> list[str]
             continue
         what, rule = standard.strip(), rule.strip()
         level, why = suggest(f"{what} {rule}")
-        issue = tracker.create(
-            naming.check_title(repo.name, what),
-            "\n".join(
-                [
-                    "## Standard",
-                    f"- **Documented standard:** {what}",
-                    f"- **Enforced by:** {rule}",
-                    "",
-                    "## Suggested level",
-                    f"- **Level:** {level} ({why}; override it if you know better)",
-                    f"- **Ladder:** {' < '.join(LEVELS)}; the cheapest level that can catch it",
-                ]
-            ),
+        body = "\n".join(
+            [
+                board.mark_of("check", repo.name, key),
+                "## Standard",
+                f"- **Documented standard:** {what}",
+                f"- **Enforced by:** {rule}",
+                "",
+                "## Suggested level",
+                f"- **Level:** {level} ({why}; override it if you know better)",
+                f"- **Ladder:** {' < '.join(LEVELS)}; the cheapest level that can catch it",
+            ]
         )
+        make = partial(tracker.create, naming.check_title(repo.name, what), body)
+        issue, _ = board.once(tracker, body, make)
         tracker.set_state(issue, "ready")
         _log(repo, {"t": "could-be-a-check", "standard": key, "issue": issue, "level": level})
         seen.add(key)

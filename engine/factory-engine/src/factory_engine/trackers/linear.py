@@ -318,6 +318,14 @@ class LinearTracker(Tracker):
         parent_uuid = self._node(parent, "id")["id"]
         blocker_uuids = [self._node(b, "id")["id"] for b in blocked_by]
         new_id = self._create({**self._fields(title, body, ()), "parentId": parent_uuid})
+        self._block(new_id, blocker_uuids)
+        return new_id
+
+    def link_child(self, issue_id: str, parent: str, blocked_by: Sequence[str]) -> None:
+        has = self.blockers(issue_id)
+        self._block(issue_id, [self._node(b, "id")["id"] for b in blocked_by if b not in has])
+
+    def _block(self, new_id: str, blocker_uuids: Sequence[str]) -> None:
         if blocker_uuids:
             child_uuid = self._node(new_id, "id")["id"]
             for blocker in blocker_uuids:
@@ -326,7 +334,6 @@ class LinearTracker(Tracker):
                     "{ issueRelationCreate(input: $input) { success } }",
                     {"input": {"issueId": blocker, "relatedIssueId": child_uuid, "type": "blocks"}},
                 )
-        return new_id
 
     def ask(self, run_issue: str, title: str, body: str) -> str:
         """A question is a sub-issue of the run issue, so the owner sees it in the issue list."""

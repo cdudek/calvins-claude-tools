@@ -57,22 +57,22 @@ def test_a_safe_question_is_decided_by_default_and_the_run_goes_on(repo: Path) -
     assert rec.status == "running" and rec.reason == ""
     # the loop guard stays; the resume still reads the step's `reopenAt` like an owner's retry
     assert rec.recent == [["build", "d1"]] and rec.reopened is True
-    body = t.asks[0][1]
-    assert "**Taken by default: Take it up again.** Reply with another option to change it." in body
-    assert not t.get("2").closed and q["posted"]  # still open for the owner
-    assert [c.body for c in t.comments("2")] == []  # the body says it; no second comment
+    assert t.asks == [] and q["posted"] and q["issue"] == "1"  # nobody is asked
+    (line,) = [c.body for c in t.comments("1") if "Went on by itself" in c.body]
+    assert "**Went on by itself: Take it up again.** M1 stopped" in line
+    assert f"`/answer stop-1=b --rev {q['digest']}` keep it parked" in line
     assert t.get("1").state == "running"
     (rec_ledger,) = [r for r in ledger.read(repo, "chg") if r["t"] == "answer"]
     assert (rec_ledger["q"], rec_ledger["by"]) == ("stop-1", "default")
 
 
-def test_a_default_is_closed_when_the_run_finishes(repo: Path) -> None:  # noqa: F811
+def test_a_default_says_nothing_more_when_the_run_finishes(repo: Path) -> None:  # noqa: F811
     store, t = stopped(repo)
     surface(store, t)
     store.update(lambda r: setattr(r, "status", "done"))
     surface(store, t)
-    assert t.get("2").closed
-    assert [c.body for c in t.comments("2")] == ["Decided: Take it up again (by default)"]
+    assert not [c.body for c in t.comments("1") if c.body.startswith("Decided")]
+    assert not t.get("1").closed
 
 
 @pytest.mark.parametrize(
@@ -159,8 +159,7 @@ def test_a_park_then_default_retry_then_the_same_park_waits_for_the_owner() -> N
     first, second = rec.questions
     assert (first["status"], first["by"]) == ("answered", "default")
     assert second["status"] == "open" and second["posted"] and "by" not in second
-    assert len(rec.defaulted) == 1 and len(t.asks) == 2
-    assert "Taken by default" not in t.asks[1][1] and not t.get("3").closed
+    assert len(rec.defaulted) == 1 and len(t.asks) == 1 and not t.get("2").closed
 
 
 def test_a_default_retry_does_not_clear_the_guard_but_an_owner_retry_does(repo: Path) -> None:  # noqa: F811
@@ -213,14 +212,20 @@ def defaulted(repo: Path) -> tuple[GitRefStore, FakeTracker]:  # noqa: F811
     return store, t
 
 
+def choose(store: Any, t: FakeTracker, key: str) -> None:
+    """The owner answers what the engine had decided by itself, where its line says how."""
+    q = store.load().questions[0]
+    t.comment("1", f"/answer {q['id']}={key} --rev {q['digest']}")
+
+
 def test_the_owner_confirming_the_default_closes_the_question_and_changes_nothing(
     repo: Path,  # noqa: F811
 ) -> None:
     store, t = defaulted(repo)
-    t.comment("2", "a")
+    choose(store, t, "a")
     assert poll_answers(store, t, "owner") is False
     q = store.load().questions[0]  # type: ignore[union-attr]
-    assert q["confirmed"] and q["by"] == "default" and t.get("2").closed
+    assert q["confirmed"] and q["by"] == "default"
     from factory_engine.cli_owner import _question_rows
 
     assert _question_rows(repo) == []  # nothing is left waiting for the owner
@@ -230,14 +235,14 @@ def test_the_owner_confirming_the_default_closes_the_question_and_changes_nothin
 def test_the_owner_choosing_another_option_applies_from_the_next_step(repo: Path) -> None:  # noqa: F811
     store, t = defaulted(repo)
     assert store.load().status == "running"  # type: ignore[union-attr]
-    t.comment("2", "b")  # "Keep it parked"
+    choose(store, t, "b")  # "Keep it parked"
     assert poll_answers(store, t, "owner") is True
     rec = store.load()
     assert rec is not None
     q = rec.questions[0]
     assert (q["answer"], q["by"], q["overrode"], q["applied"]) == ("b", "owner", "a", True)
     assert rec.status == "park" and "parked by the owner" in rec.reason
-    assert t.get("2").closed and t.comments("2")[-1].body == "Decided: Keep it parked (by owner)"
+    assert t.comments("1")[-1].body == "Decided: Keep it parked (by owner)"
     owner_answers = [r for r in ledger.read(repo, "chg") if r["t"] == "answer"]
     assert [(r["key"], r["by"]) for r in owner_answers] == [("a", "default"), ("b", "owner")]
 
@@ -247,20 +252,20 @@ def test_a_different_answer_after_the_merge_files_one_followup_and_rewinds_nothi
 ) -> None:
     store, t = defaulted(repo)
     store.update(lambda r: setattr(r, "status", "done"))
-    surface(store, t)  # the run finished: the default question is closed
-    t.comment("2", "b")
+    surface(store, t)
+    choose(store, t, "b")
     for _ in range(3):
         poll_answers(store, t, "owner")
     rec = store.load()
     assert rec is not None and rec.status == "done"
     q = rec.questions[0]
-    assert (q["answer"], q["by"], q["followup"]) == ("a", "default", "3")
-    follow = t.get("3")
+    assert (q["answer"], q["by"], q["followup"]) == ("a", "default", "2")
+    follow = t.get("2")
     assert "[Follow-up] - [R1-F1] - " in follow.title and "factory:followup" in follow.labels
     assert "Taken by default:** Take it up again" in follow.body and "Keep it parked" in follow.body
-    links = [c.body for c in t.comments("2") if "Follow-up filed: #3" in c.body]
+    links = [c.body for c in t.comments("1") if "Follow-up filed: #2" in c.body]
     assert len(links) == 1 and t.get("1").closed is False
-    assert not [i for i in range(4, 9) if str(i) in t._rows]  # only one follow-up
+    assert not [i for i in range(3, 9) if str(i) in t._rows]  # only one follow-up
 
 
 def test_an_owner_override_to_park_during_the_run_stays_parked_and_is_not_defaulted_again() -> None:
@@ -278,9 +283,9 @@ def test_an_owner_override_to_park_during_the_run_stays_parked_and_is_not_defaul
     said: list[int] = []
 
     def listen() -> bool:
-        if "2" in t._rows and not said:  # the owner answers the default question: park
-            said.append(1)
-            t.comment("2", "b")
+        if store.load().defaulted and not said:  # type: ignore[union-attr]
+            said.append(1)  # the owner answers the engine's own decision: park
+            choose(store, t, "b")
         return poll_answers(store, t, "owner")
 
     ticks = iter(range(0, 100_000, 100))

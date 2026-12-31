@@ -26,6 +26,12 @@ from factory_engine.store import commit_of
 Record = dict[str, Any]
 
 ZERO = "0" * 40
+
+
+class Superseded(RuntimeError):
+    """Another process took this work up again since: only that one may write its result."""
+
+
 FILE = "ledger.jsonl"
 ENV = {
     "GIT_AUTHOR_NAME": "factory",
@@ -38,7 +44,7 @@ TYPES = {
     "dropped", "nochange", "merged", "handoff", "gate", "decided", "rekey", "hardener", "score",
     "grant", "pruned", "evidence", "proof", "resume", "sample", "retry", "deferred", "answer",
     "reopen", "followup", "owner-finding", "owner-check", "local-ci", "round",
-    "deviations", "recheck",
+    "deviations", "recheck", "visit", "out",
 }  # fmt: skip
 
 
@@ -113,6 +119,21 @@ def pruned(records: list[Record]) -> set[int]:
     return {r["of"] for r in records if r.get("t") == "pruned" and isinstance(r.get("of"), int)}
 
 
+def still_mine(records: list[Record], new: Record) -> None:
+    """A piece of work ends by the process that began it last. One that slept while another took
+    the run over holds an answer to work that is no longer its own."""
+    first = {"ended": "begun", "answered": "asked"}.get(str(new.get("state")))
+    if not first or not new.get("driver"):
+        return
+    same = {k: new.get(k) for k in ("M", "T", "op")}
+    begun = latest(records, new["t"], state=first, **same)
+    if begun and begun.get("driver") not in (None, new["driver"]):
+        raise Superseded(
+            f"another process drives {new.get('T') or new.get('step')} of this run now: "
+            "this one ends without a result"
+        )
+
+
 def append(
     repo: Path,
     slug: str,
@@ -137,6 +158,7 @@ def append(
         for i, r in enumerate(new):
             if r.get("t") not in TYPES:
                 raise ValueError(f"unknown ledger record type {r.get('t')!r}")
+            still_mine(records, r)
             now = time.time()
             ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
             exp = _stamp(r["t"], mem, now)

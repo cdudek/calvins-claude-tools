@@ -23,7 +23,7 @@ from factory_engine.questions import (
     take_default,
 )
 from factory_engine.record import RunRecord
-from factory_engine.ship import file_followup
+from factory_engine.ship import failing_requirements, file_followup
 from factory_engine.stepkit import publish, receipts, report, simple, verify
 from factory_engine.stepkit.fake import FakeChange
 from factory_engine.store import GitRefStore
@@ -205,6 +205,19 @@ def test_the_answer_waives_withholds_accepts_and_files_one_follow_up(
     asked = [r for r in t._rows.values() if "[Question]" in r.title]
     assert asked and all(r.closed for r in asked)
     assert all(any(c.body == f"Follow-up filed: #{fu.id}" for c in r.comments) for r in asked)
+
+
+def test_what_the_stop_calls_unproven_is_left_out_whatever_pass_is_on_record(
+    repo: Path, home: Path
+) -> None:  # fmt: skip
+    """The final check did not see req-1 again, the ledger holds its earlier pass: without a waiver
+    the owner's answer led to the same stop."""
+    parent, _ = parked(repo)
+    r = parent.load()
+    assert r is not None and list(failing_requirements(parent, r)) == ["req-64"]
+    r.reason = "`final-verify` -> unproven: final verify: req-1 UNVERIFIED at 1: no app"
+    left = failing_requirements(parent, r)
+    assert set(left) == {"req-1", "req-64"} and left["req-1"] == "no app"
 
 
 def test_a_second_answer_or_resume_never_files_a_second_follow_up(
