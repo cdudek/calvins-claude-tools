@@ -164,7 +164,8 @@ def _ran(runs: Runs, command: str) -> list[int]:
     cmd = command.strip()
     return [i for i, (c, out) in enumerate(runs)
             if cmd and (cmd in c.strip() or c.strip() in cmd)
-            and "HEAVY BUSY" not in out]  # fmt: skip  # `factory heavy` did not run it
+            # `factory heavy` did not run it, or not to its end
+            and "HEAVY BUSY" not in out and "HEAVY LIMIT" not in out]  # fmt: skip
 
 
 def _failing(out: str) -> bool:

@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -88,9 +89,14 @@ def _bin(spec: str, env: Mapping[str, str]) -> Path | None:
     return max(found)[1] if found else None
 
 
+TURN = "FACTORY_HEAVY_TURN"  # tells a command that it runs inside this turn (`gate_run.inside`)
+turn = threading.local()  # `.id`: the turn this thread holds; another thread's child is not in it
+
+
 def node_env(env: Mapping[str, str], cwd: Path) -> dict[str, str]:
-    """`env` with the pinned Node's bin first on PATH; unchanged without a usable pin."""
-    out = dict(env)
+    """`env` with the pinned Node's bin first on PATH; unchanged without a usable pin. Every
+    command the engine runs gets its environment here, so it also learns of the thread's turn."""
+    out = dict(env) | ({TURN: turn.id} if getattr(turn, "id", "") else {})
     pin = pinned(cwd)
     if pin and (bin_dir := _bin(pin[0], env)):
         path = out.get("PATH", os.defpath).split(os.pathsep)
