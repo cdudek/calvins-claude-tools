@@ -66,7 +66,8 @@ def there(pid: int) -> bool:
 
 def ticket(name: str, age: float, build: bool, pid: int = 0, **row: Any) -> Path:
     pid = pid or os.getpid()
-    row = {"pid": pid, "started": repos.process_start(pid), "repo": "r", "suite": name, **row}
+    row = {"pid": pid, "started": repos.process_start(pid), "repo": "r", "suite": name,
+           "alternates": True, **row}  # fmt: skip
     return gate_run._write("line", name, {**row, "since": time.time() - age, "build": build})
 
 
@@ -109,6 +110,88 @@ def test_a_single_job_moves_up_after_60_minutes() -> None:
     single.unlink()
     ticket("single", 61 * 60, build=False)
     assert names() == ["older build", "single", "build"]
+
+
+def take(name: str, log: list[str], single: bool) -> threading.Thread:
+    """`name` asks for a turn in a thread of its own and writes itself down in it."""
+
+    def turn_of() -> None:
+        with gate_run.heavy_slot(Path("."), name, single=single):
+            log.append(name)
+
+    n = len(gate_run.in_line())
+    (t := threading.Thread(target=turn_of)).start()
+    waits(n + 1)
+    return t
+
+
+@pytest.mark.parametrize("builds", [1, 2])
+def test_old_single_jobs_take_turns_with_the_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, builds: int
+) -> None:
+    monkeypatch.setattr(gate_run, "MOVES_UP", 0)  # every single job is an old one
+    monkeypatch.setenv("FACTORY_PRESSURE_FILE", os.devnull)
+    log: list[str] = []
+    with gate_run.heavy_slot(tmp_path, "a build"):
+        asked = [take(f"s{n}", log, True) for n in range(1, 10)]
+        asked += [take(f"b{n}", log, False) for n in range(1, builds + 1)]
+        shown = names()  # what --list shows
+    for t in asked:
+        t.join(60)
+    rest = {1: "s2 s3 s4 s5 s6 s7 s8 s9", 2: "s2 b2 s3 s4 s5 s6 s7 s8 s9"}[builds]
+    assert log == shown == f"s1 b1 {rest}".split()
+
+
+@pytest.mark.parametrize(
+    ("last", "order"),
+    [
+        ("old", "b1 s1 b2 s2 young"),
+        ("build", "s1 b1 s2 b2 young"),
+        ("single", "b1 s1 b2 s2 young"),  # neither had it: who asked first
+    ],
+)
+def test_the_kind_that_had_the_last_turn_waits(last: str, order: str) -> None:
+    for name, minutes in (("b1", 90), ("b2", 80), ("s1", 70), ("s2", 65), ("young", 59)):
+        ticket(name, minutes * 60, build=name[0] == "b")
+    gate_run._write("last", "turn", {"kind": last})
+    assert names() == order.split()
+
+
+def test_a_killed_job_had_its_turn_and_one_that_leaves_had_none(tmp_path: Path) -> None:
+    job = ("import time; from pathlib import Path; from factory_engine import gate_run as g\n"
+           "g.MOVES_UP = 0\n"
+           "with g.heavy_slot(Path('.'), 'x', single=True): print(1, flush=True); time.sleep(60)")  # fmt: skip
+    p = subprocess.Popen([sys.executable, "-c", job], stdout=subprocess.PIPE, text=True)
+    assert p.stdout and p.stdout.readline() == "1\n"
+    ticket("s1", 90 * 60, build=False)
+    ticket("s2", 80 * 60, build=False)
+    gone = ticket("b1", 21 * 60, build=True)
+    assert names() == ["b1", "s1", "s2"]  # it still runs
+    p.kill()
+    p.wait()
+    assert names() == ["b1", "s1", "s2"]
+    gone.unlink()
+    assert names() == ["s1", "s2"]
+    ticket("b2", 0, build=True)  # the turn the builds are owed is still theirs
+    assert names() == ["b2", "s1", "s2"]
+
+
+@pytest.mark.parametrize("older", ["build", "single"])
+def test_all_keep_the_previous_order_while_an_older_engine_waits(older: str) -> None:
+    """It waits for the first of that order. In another one it would be first itself and not know."""
+    ticket("single", 90 * 60, build=False, alternates=older != "single")
+    ticket("build", 21 * 60, build=True, alternates=older != "build")
+    ticket("young", 30 * 60, build=False, alternates=True)
+    gate_run._write("last", "turn", {"kind": "old"})
+    assert names() == ["single", "build", "young"]
+
+
+def test_an_older_engine_that_cannot_be_first_changes_nothing() -> None:
+    ticket("single", 90 * 60, build=False)
+    ticket("build", 21 * 60, build=True)
+    ticket("young", 30 * 60, build=False, alternates=False)
+    gate_run._write("last", "turn", {"kind": "old"})
+    assert names() == ["build", "single", "young"]
 
 
 # ---- who may be passed over ----

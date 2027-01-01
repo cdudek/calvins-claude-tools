@@ -32,6 +32,7 @@ import time
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -207,13 +208,14 @@ def inside() -> bool:
     )
 
 
-STALE, MOVES_UP = 10.0, 3600.0  # seconds: no touch in the line; a single job counts as a build
+STALE, MOVES_UP = 10.0, 3600.0  # seconds: no touch in the line; a single job is `old`
 
 
 def in_line() -> list[dict[str, Any]]:
-    """Who waits, in order: builds, then single jobs; within each who asked first. One that does
-    not touch its file is passed over only when its process is gone or stopped: after a sleep of
-    the machine no file is fresh, and nobody may lose the place."""
+    """Who waits, in order: builds, then single jobs; within each who asked first. Old single jobs
+    take turns with the builds: whose kind had the last turn waits, else who asked first starts.
+    One that does not touch its file is passed over only when its process is gone or stopped: after
+    a sleep of the machine no file is fresh, and nobody may lose the place."""
     waiting = []
     for f, r in _rows("line"):
         with contextlib.suppress(FileNotFoundError):
@@ -224,9 +226,20 @@ def in_line() -> list[dict[str, Any]]:
                 stat = ["ps", "-o", "stat=", "-p", str(r["pid"])]
                 if subprocess.run(stat, capture_output=True, text=True).stdout.startswith("T"):
                     continue
-            single = not r["build"] and time.time() - r["since"] < MOVES_UP
-            waiting.append({**r, "file": str(f), "key": (single, r["since"], f.name)})
-    return sorted(waiting, key=lambda r: r["key"])
+            old = "old" if time.time() - r["since"] >= MOVES_UP else "single"
+            kind = "build" if r["build"] else old
+            key = (kind == "single", r["since"], f.name)
+            waiting.append({**r, "file": str(f), "kind": kind, "key": key})
+    waiting.sort(key=lambda r: r["key"])
+    builds, olds = ([r for r in waiting if r["kind"] == k] for k in ("build", "old"))
+    # 2.25.66 and older know only the order above and wait for its first: two orders in one line
+    # could each wait for the other, so all keep that one while such a process waits
+    if not (builds and olds and all(r.get("alternates") for r in builds + olds)):
+        return waiting
+    last = next((r["kind"] for _, r in _rows("last")), "")
+    pair = sorted((builds, olds), key=lambda q: (q[0]["kind"] == last, q[0]["key"]))
+    turns = [r for two in zip_longest(*pair) for r in two if r]
+    return turns + [r for r in waiting if r["kind"] == "single"]
 
 
 def stop_group(pid: int) -> None:
@@ -300,7 +313,7 @@ def take_heavy(
     me = {"pid": os.getpid(), "started": repos.process_start(os.getpid()),
           "repo": heavy.get("repo", ""), "suite": heavy.get("suite", "")}  # fmt: skip
     name = f"{os.getpid()}-{threading.get_ident()}"
-    ask = {**me, "since": time.time(), "build": not heavy.get("single")}
+    ask = {**me, "since": time.time(), "build": not heavy.get("single"), "alternates": True}
     place = _write("line", name, ask)
     marker, poll = jobdir / "queued", float(os.environ.get("FACTORY_PRESSURE_POLL", "1"))
 
@@ -327,13 +340,14 @@ def take_heavy(
                 continue
             paused = False
         try:
-            if in_line()[0]["file"] == str(place):
+            if (first := in_line()[0])["file"] == str(place):
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
         except BlockingIOError:
             _stop_overdue()
         mark(behind=heavy_holder())
         time.sleep(0.2)
+    _write("last", "turn", {"kind": first["kind"]})  # with the lock in hand; outlives this turn
     place.unlink(missing_ok=True)
     marker.unlink(missing_ok=True)
     now, limit = time.time(), heavy.get("limit")
