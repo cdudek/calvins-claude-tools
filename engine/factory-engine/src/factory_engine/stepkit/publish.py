@@ -936,6 +936,17 @@ def armed(rows: list[dict[str, Any]]) -> dict[str, tuple[str, bool]]:
             for r in rows if r.get("what") == "arm PR"}  # fmt: skip
 
 
+def merged_as_checked(kit: Kit, plan: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    """A person merged the PR with exactly the candidate: a commit the engine pushed, which it only
+    does once the receipts are complete, and with the very files of this checkout."""
+    pushed = {r["of"][1] for r in rows if r.get("what") == "push" and r.get("rc") == 0}
+    if not pushed:
+        return False
+    head = head_of(kit)
+    _, done = merged_pr(kit, *pr_refs(kit, plan), head, pr_base(kit, plan))
+    return done in pushed and tree_empty(kit, head, done)
+
+
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """The step, and after every answer but a handoff or a wait: no PR of it may merge by itself.
     When that cannot be made sure, the answer is `refused`, whatever it was. GitHub compares the

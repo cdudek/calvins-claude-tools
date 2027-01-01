@@ -29,7 +29,7 @@ from factory_engine.holdouts import store_dir, sweep
 from factory_engine.intake import repo_host
 from factory_engine.loader import SHIPPED, apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import AgentPort, Ports
-from factory_engine.portset import PortSet, bind_token, dry_run
+from factory_engine.portset import PortSet, bind_token, dry_run, see_merge
 from factory_engine.questions import (
     ANSWERED,
     DEFAULT,
@@ -635,6 +635,7 @@ def _resume_run(
             tracker.set_state(issue, "running")
         except TrackerError as e:
             print(f"note: could not label the issue running ({e})", file=sys.stderr)
+    see_merge(store, flow, ctx)
     mark_resume(ex, repo, rec, "factory resume")
     rec = ex.run(resume=True)
     if rec.status == "done":

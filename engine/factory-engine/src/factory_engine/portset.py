@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from factory_engine import gate_run, holdouts, ledger, leftovers, repos
 from factory_engine.agents.once import Once
@@ -33,8 +33,8 @@ from factory_engine.record import RunRecord
 from factory_engine.runs import list_runs
 from factory_engine.schema import Flow, StepDef, digest
 from factory_engine.settings import settings_file
-from factory_engine.stepkit import app, receipts
-from factory_engine.stepkit.kit import RealShell
+from factory_engine.stepkit import app, publish, receipts
+from factory_engine.stepkit.kit import Kit, RealShell
 from factory_engine.stepkit.native import NativeEnv, NativeRouter, Subflow
 from factory_engine.store import GitRefStore, Store
 
@@ -189,6 +189,7 @@ def make_subflow(
             hear_answers(parent, store)
             if flow_name == "milestone":
                 milestone_round(parent, store, key)
+        see_merge(store, flow, child)
         bind_token(store, child)
         rec = ex.run(resume=True)
         if wt := child.worktree:  # the milestone ended: what its tasks left running ends with it
@@ -249,6 +250,29 @@ def reopen_unbuilt(store: Store, flow: Flow, repo: Path, plan: dict[str, Any]) -
     def back(r: RunRecord) -> None:
         r.status, r.reason, r.current = "running", "", build
         r.data.setdefault(build, {})["unavailable"] = "reopened"  # no reuse
+        r.recent, r.stall = [], {}
+
+    store.update(back)
+
+
+def see_merge(store: Store, flow: Flow, ctx: RunContext) -> None:
+    """At the start of a resume: a milestone whose PR a person merged at the checked version goes
+    straight to its PR step, which checks the receipts and records the merge. No test runs again."""
+    rec, step = store.load(), next((s.id for s in flow.steps if s.uses == "release-pr"), "")
+    if rec is None or rec.status == "done" or not rec.plan.get("milestone"):
+        return
+    if not rec.visits.get(step) or not ctx.cwd.is_dir():
+        return
+    if (rec.data.get(step, {}).get("output") or {}).get("missing"):
+        return  # its receipts do not hold: only the tests make new ones
+    kit = Kit(cast(Any, None), ctx.cwd, RealShell())  # git and gh need only the shell and the cwd
+    rows = ledger.read(ctx.repo, str(rec.plan["change"]["slug"]))
+    if not publish.merged_as_checked(kit, rec.plan, rows):
+        return
+
+    def back(r: RunRecord) -> None:
+        r.status, r.reason, r.current, r.reopened = "running", "", step, False
+        r.visits[step], r.pending = 0, None  # a visit of its own: no stored answer is reused
         r.recent, r.stall = [], {}
 
     store.update(back)

@@ -68,6 +68,7 @@ Rules the plan left open, decided here:
 from __future__ import annotations
 
 import secrets
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -252,7 +253,11 @@ class Executor:
         if (repo := getattr(self.store, "repo", None)) is not None:
             from factory_engine import end  # late: end imports the steps, which import this
 
-            end.withdraw(repo, self.run_id)
+            try:
+                end.withdraw(repo, self.run_id)
+            except Exception as e:  # how the run ended is still marked, and its questions asked
+                print(f"WARNING: {self.run_id}: a request to auto-merge may still be on, look on "
+                      f"GitHub: {e}", file=sys.stderr)  # fmt: skip
 
     def _loop(self, resume: bool) -> RunRecord:
         rec = self.store.load()

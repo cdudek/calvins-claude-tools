@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from factory_engine import ledger, waits, watch
+from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.loader import load_flow
@@ -203,3 +204,33 @@ def test_a_handed_off_pr_at_another_commit_loses_the_request_while_the_run_waits
         monkeypatch.setattr("factory_engine.end.RealShell", lambda c=calls, h=head: Asked(c, h))
         assert watch.go_on(tmp_path, "x", rec, lambda _: False) == ""
         assert ("pr merge 7 --disable-auto" in calls) is took
+
+
+@pytest.mark.parametrize("how", ["blocked", "crash"])
+def test_a_clean_up_that_fails_does_not_hide_how_the_run_ended(
+    tmp_path: Path, defs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], how: str,
+) -> None:  # fmt: skip
+    def broken(*_: Any) -> None:
+        raise OSError("the ledger cannot be read")
+
+    monkeypatch.setattr("factory_engine.end.withdraw", broken)
+    git(tmp_path, "init", "-q", "-b", "main")
+    script = {"build": ["unheard-of"]} if how == "blocked" else {}
+    asked: list[str] = []
+    log = tmp_path / "events.jsonl"
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    ex = Executor(
+        flow, defs, GitRefStore(tmp_path, "x/M1"), ScriptedPorts(script).ports, EventLog(log),
+        run_id="x/M1", after_run=lambda r: (asked.append(r.status), r)[1],
+    )  # fmt: skip
+    ex.start(plan())
+    if how == "crash":
+        with pytest.raises(LookupError, match="no more outcomes"):
+            ex.run()
+    else:
+        assert ex.run().status == "blocked" and asked == ["blocked"]
+    rows = [json.loads(ln) for ln in log.read_text().splitlines()]
+    ends = [r["outcome"] for r in rows if r.get("type") == "run.end"]
+    assert ends == ["crashed" if how == "crash" else "blocked"]
+    assert "may still be on" in capsys.readouterr().err
