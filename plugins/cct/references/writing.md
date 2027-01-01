@@ -39,6 +39,8 @@ proposes new words in a finding and changes nothing in the product, the spec or 
    all status labels) and compare form, length and level of detail.
 3. **Each text alone** against UW1 to UW10 and the pattern for its element. Then ask: what does it
    tell that the title, the icon or the layout does not?
+   Active voice (UW1) counts for whole sentences. No finding: a short result or state ("12 samples
+   added", "Not connected"), or a sentence where naming who did it would blame the person.
 4. **Write one finding per text that fails**, in the finding format and the severity scale of the
    audit that runs the pass: the old words, the new words, the rule it breaks. It breaks several
    rules: name the one that matters most first. A matter of taste is not a finding.

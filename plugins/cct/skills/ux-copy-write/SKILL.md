@@ -19,60 +19,66 @@ here, cites them as UW1 to UW10 and reports; it does not rewrite.
 
 ## The ten rules
 
+The owner's rules, word for word. What they mean for a button, an error or a German text is under
+"Patterns by element" and "i18n discipline".
+
 ### UW1. Clarity over personality
-Use straightforward language. Avoid unnecessary conversational or playful phrasing. That holds in
-empty states and errors too: no jokes, no idioms, no exclamation marks, no celebration.
+Use straightforward language. Avoid unnecessary conversational or playful phrasing.
+
 - ❌ Another one
 - ✅ Other
 
+Use active voice. Say who does what.
+
+- ❌ The folder could not be read.
+- ✅ The app can't read this folder.
+
 ### UW2. Be as concise as possible
 Remove words that don't add information. Every word should earn its place.
+
 - ❌ Works today, by USB
 - ✅ USB transfer
 
 ### UW3. Be specific and concrete
-Use familiar terminology that helps users understand exactly what to expect: their words for a
-thing, not internal names or how the system is built.
+Use familiar terminology that helps users understand exactly what to expect.
+
 - ❌ On a card or drive
 - ✅ SD card or external drive
 
 ### UW4. Explain the outcome
 Tell users what will happen as a result of their action. Avoid metaphors and ambiguous descriptions.
+
 - ❌ Each one gets its place in Export.
 - ✅ Selected samplers will appear in Export.
 
 ### UW5. Maintain consistency
-Use the same terminology, grammatical structure, capitalization, and level of detail across
-comparable elements. One thing has one name, and an action keeps its name through the whole flow:
-the button "Publish" produces the toast "Published".
+Use the same terminology, grammatical structure, capitalization, and level of detail across comparable elements.
 
 ### UW6. Follow established conventions
 Prefer familiar UI patterns and terminology over creative alternatives.
+
 - ❌ Coming
 - ✅ Coming soon
 
 ### UW7. Design for scanning
 Users scan interfaces. Put the most important information first.
+
 - **Titles:** Identify the object or action.
 - **Subtext:** Provide additional context or capabilities.
-- **Buttons:** Describe the action or outcome, verb + object: "Save changes", "Lead kaufen", never
-  "OK", "Submit" or "Click here".
+- **Buttons:** Describe the action or outcome.
 - **Status labels:** Communicate availability or state.
-
-Verb + object is the form for buttons and links only. A title among names is a name too.
 
 ### UW8. Avoid redundancy
 Don't repeat information already communicated through the title, icon, layout, or surrounding context.
 
 ### UW9. Use sentence case
 Capitalize the first word, proper nouns, product names, and standardized abbreviations.
+
 - ❌ SD Card or External Drive
 - ✅ SD card or external drive
 
 ### UW10. Be truthful and precise
-Avoid unsupported promises, vague timelines, and unnecessary marketing language. Use "Coming soon"
-only when availability is reasonably close. Never report success when the operation may have
-changed nothing.
+Avoid unsupported promises, vague timelines, and unnecessary marketing language. Use “Coming soon” only when availability is reasonably close.
 
 ## Tone of voice
 
@@ -86,7 +92,7 @@ changed nothing.
 - No unnecessary jargon
 
 The voice stays the same everywhere. Only its weight changes: brief on success, helpful on errors,
-serious before something is destroyed. Use the active voice and words that include everyone.
+serious before something is destroyed. Use words that include everyone.
 
 ## Before writing
 
@@ -101,7 +107,15 @@ serious before something is destroyed. Use the active voice and words that inclu
 
 ## Patterns by element
 
+### Every text
+- The people's words for a thing, not internal names or how the system is built.
+- One thing has one name, and an action keeps its name through the whole flow: the button "Publish"
+  produces the toast "Published".
+- No jokes, no idioms, no exclamation marks, no celebration.
+
 ### Buttons, labels and hints
+- Buttons and links are verb + object ("Save changes", "Lead kaufen"), never "OK", "Submit" or "Click
+  here". Only buttons and links need this form.
 - Cancel clarifies what cancel means ("Keep editing"). Destructive actions name the destruction and
   the count ("Delete 5 leads").
 - Match user intent, not business intent; the primary CTA is the most common action.
@@ -129,6 +143,7 @@ Never dead ends: what will appear here, why it is worth filling, one clear CTA.
 - Destructive confirms name the action, the consequence and whether it can be undone ("Alle
   Demo-Leads zurücksetzen? Nicht umkehrbar.") with specific button labels, never Yes/No.
 - Prefer undo over confirmation for reversible actions.
+- Never report success when the operation may have changed nothing.
 - A message that disappears never carries the only copy of something the user needs.
 
 ### Onboarding
@@ -137,8 +152,9 @@ One concept at a time; action-oriented; always skippable.
 ## i18n discipline (non-negotiable where the repo is localized)
 - Every key lands in ALL locale catalogs in the same change (de/en parity; run the project's
   parity check if one exists).
-- German: real Umlaute, du-form, gender with * where the project does; expect +30% length vs
-  English and check the layout survives it (labels must not truncate into "ZEITHO...").
+- German: real Umlaute, capital letters for nouns, du-form, gender with * where the project does;
+  expect +30% length vs English and check the layout survives it (labels must not truncate into
+  "ZEITHO…").
 - Translation-friendly: one complete text per key (word order varies), no concatenation from
   fragments, no home-made abbreviations, numbers and units kept together (an amount must never wrap
   away from its unit).
