@@ -24,6 +24,7 @@ from factory_engine.stepkit import checks, proof, publish
 from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.kit import Kit, RealShell
 from factory_engine.tasks import Tasks
+from tests.test_gate_run import Fixture, suite
 from tests.test_native import _commit, _git
 
 HEAVY = [sys.executable, "-m", "factory_engine.cli", "heavy"]
@@ -142,6 +143,20 @@ def test_only_a_gone_or_stopped_process_loses_its_place() -> None:
     finally:
         sleeper.kill()
         sleeper.wait()
+
+
+def test_a_wait_that_ends_in_an_error_leaves_no_place_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its process lives on, so nobody else would ever pass it over."""
+
+    def broken() -> bool:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(gate_run, "pressure_critical", broken)
+    with pytest.raises(OSError), gate_run.heavy_slot(tmp_path, "suite"):
+        pass
+    assert gate_run.in_line() == []
 
 
 # ---- the longest turn ----
@@ -336,10 +351,21 @@ def test_a_run_cut_off_at_the_limit_is_never_the_failing_test_before_a_fix() -> 
     assert proof._bugfix([red, commit, (cut[0], "1 passed\nHEAVY LIMIT: stopped")], test)
 
 
-def test_a_suite_cut_off_at_its_own_limit_is_a_timeout_and_no_failure(tmp_path: Path) -> None:
-    job = tmp_path / "jobs" / "j"
-    heavy_job = {"repo": "r", "suite": "s"}
-    assert gate_run.launch_job(job, "echo 1 failed; sleep 60", tmp_path, heavy_job, timeout=1)
-    until(lambda: gate_run.job_state(job)[0] == "done")
-    _, res, text = gate_run.job_state(job)
-    assert res["timedOut"] and "timed out after 1 s" in text
+def test_nor_does_it_prove_that_something_works() -> None:
+    trip = "pytest -k round_trip"
+    assert proof._data([(trip, "5 passed")]) == ("", "")
+    assert proof._data([(trip, "5 passed\nHEAVY LIMIT: stopped after 30 minutes.")])[0]
+
+
+def test_a_suite_cut_off_at_its_own_limit_names_no_failing_test(tmp_path: Path) -> None:
+    f = Fixture(
+        tmp_path, [{**suite("test ! -e b.txt || { echo 1 failed; sleep 60; }"), "timeout": 1}]
+    )
+    f.commit("b.txt")  # the base has no such file and passes at once
+    for _ in range(8):  # each look starts what is missing: both sides, and the one rerun
+        got = gate_run.evaluate(f.gate())
+        f.wait_jobs()
+    rows = [r for r in f.leg.records() if r["t"] == "checkpoint" and r["side"] == "candidate"]
+    assert rows and {r["result"] for r in rows} == {"TIMEOUT"}
+    (said,) = [x for x in got.lines if " unit" in x]  # it holds the gate, and blames no test
+    assert said == "GATE tests FAIL unit: a run timed out, so the failures cannot be compared"

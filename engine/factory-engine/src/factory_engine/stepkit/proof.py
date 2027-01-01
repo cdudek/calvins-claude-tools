@@ -219,7 +219,7 @@ _ROUND_TRIP = re.compile(r"round[\s_-]?trip", re.I)
 
 
 def _succeeded(out: str) -> bool:
-    return not (_failing(out) or _BAD_STATUS.search(out))
+    return not (_failing(out) or _BAD_STATUS.search(out) or "HEAVY LIMIT" in out)
 
 
 def _data(runs: Runs) -> tuple[str, str]:

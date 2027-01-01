@@ -182,8 +182,12 @@ def _rows(kind: str) -> list[tuple[Path, dict[str, Any]]]:
     return rows
 
 
+def _place(kind: str, name: str) -> Path:
+    return heavy_lock().with_name(f"{heavy_lock().name}.{kind}") / f"{name}.json"
+
+
 def _write(kind: str, name: str, row: dict[str, Any]) -> Path:
-    file = heavy_lock().with_name(f"{heavy_lock().name}.{kind}") / f"{name}.json"
+    file = _place(kind, name)
     file.parent.mkdir(parents=True, exist_ok=True)
     (tmp := file.with_suffix(f".{threading.get_ident()}")).write_text(json.dumps(row))
     os.replace(tmp, file)
@@ -356,7 +360,8 @@ def heavy_slot(repo: Path, suite: str, within: float | None = None, **how: Any) 
                 with contextlib.suppress(OSError):
                     waits.write_text(str(os.getpid()))
             lock, mine = take_heavy(Path(tmp), {"repo": str(repo), "suite": suite, **how}, within)
-        finally:
+        finally:  # whatever ended the wait: a place nobody waits in would hold up the machine
+            _place("line", f"{os.getpid()}-{threading.get_ident()}").unlink(missing_ok=True)
             if waits:
                 with contextlib.suppress(OSError):
                     waits.unlink(missing_ok=True)
