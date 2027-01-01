@@ -239,12 +239,20 @@ class Executor:
                 "run.end", run=self.run_id, at=self.clock(), outcome=how, engine=engine_revision()
             )
             raise
+        finally:
+            self._withdraw()
         end = {DONE: DONE, BLOCKED: BLOCKED, PARK: BLOCKED}.get(rec.status, rec.status)
         self.events.mark(
             "run.end", run=self.run_id, at=self.clock(), outcome=end, engine=engine_revision()
         )
         rec = self.store.update(lambda r: setattr(r, "retro", retro.build(r, self.clock())))
         return self.after_run(rec) if self.after_run else rec
+
+    def _withdraw(self) -> None:
+        if (repo := getattr(self.store, "repo", None)) is not None:
+            from factory_engine import end  # late: end imports the steps, which import this
+
+            end.withdraw(repo, self.run_id)
 
     def _loop(self, resume: bool) -> RunRecord:
         rec = self.store.load()

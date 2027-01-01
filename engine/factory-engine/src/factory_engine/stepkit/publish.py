@@ -915,7 +915,40 @@ def already_merged(
     return res
 
 
+def pr_refs(kit: Kit, ins: dict[str, Any]) -> tuple[str, str]:
+    """(the branch the PR comes from, its base). 1.x release-merge accepts only the integration
+    branch's PR when the plan has one."""
+    ship, slug = dict(ins.get("shipping") or {}), dict(ins["change"])["slug"]
+    branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{slug}"
+    return str(branch), ship_branch(kit.shell, kit.cwd, str(ship.get("base") or "main"))
+
+
+def armed(rows: list[dict[str, Any]]) -> set[str]:
+    """The PRs GitHub was asked to merge by itself whose commit was not handed off or merged."""
+    over = {(r.get("pr"), r.get("headSha")) for r in rows if r.get("t") in ("handoff", "merged")}
+    return {r["of"][0] for r in rows if r.get("what") == "arm PR" and tuple(r["of"]) not in over}
+
+
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """The step, and after every answer but a handoff or a wait: no PR of it may merge by itself.
+    When that cannot be made sure, the answer is `refused`, whatever it was."""
+    res = _release_pr(doc, kit)
+    out = res["output"]
+    if out["status"] in ("handoff", "waiting"):
+        return res
+    if out["status"] == "held" and not armed(kit.change.records()):
+        return res  # nothing was ever asked for, and a held plan may have no GitHub yet
+    number = out.get("pr") or open_pr(kit, *pr_refs(kit, inputs(doc)))
+    why = "cannot look up the open PR" if number is None else disarm(kit, number) if number else ""
+    if why:
+        why += ": it may still merge by itself"
+        said = str(out.get("why") or "; ".join(out.get("missing") or []) or res.get("log"))
+        res["output"] = {**out, "status": "refused", "why": f"{said}; {why}"}
+        res["log"] = f"{why}\n{res.get('log')}"
+    return res
+
+
+def _release_pr(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
     ship = dict(ins.get("shipping") or {})
     leg = dict(ins["change"])
@@ -962,9 +995,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if at := receipts.reopen_at(missing):  # the owner's retry goes where it can be made
             out["reopenAt"] = at
         return result(output=out, log="; ".join(missing))
-    # 1.x release-merge accepts only the integration branch's PR when the plan has one
-    branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
-    base = ship_branch(kit.shell, kit.cwd, str(ship.get("base") or "main"))
+    branch, base = pr_refs(kit, ins)
     if branch == base:  # never a push to the branch PRs merge into: a protected one refuses it
         why = f"the release branch {branch} is the base: the engine never pushes to {base}"
         return result(output={"status": "refused", "why": why}, log=why)
@@ -1263,6 +1294,8 @@ def release_merge(
             return stop
     elif stop := github_checks(kit, number, base, info.get("baseRefOid"), candidate, waiting):
         return stop
+    if state == "BLOCKED" and not _running(info):  # green checks, but a required review or rule is
+        return refused(f"PR {number} is blocked by a required review or rule")  # the owner's
     note = ""
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))  # this base and this candidate's own
     if local:  # nothing on GitHub merges it: a milestone PR is merged here, a release PR never
@@ -1286,14 +1319,12 @@ def release_merge(
         rc, said = kit.outward("arm PR", number, candidate, do=lambda: gh_run(kit, arm, kit.cwd))
         if rc != 0:
             note = f"; auto-merge was refused, the owner merges it ({said.strip()[-200:]})"
-    if state == "BLOCKED" and _running(info):  # a required check not yet reported keeps it BLOCKED
+    if state == "BLOCKED":  # a required check not yet reported keeps it BLOCKED
         return result(
             output={"status": "waiting", "pr": number},
             pending=waiting,
             log=f"PR {number} is BLOCKED while its checks still run",
         )
-    if state == "BLOCKED":  # green checks but a required review or rule is outstanding: the owner's
-        return refused(f"PR {number} is blocked by a required review or rule")
     if state not in MERGEABLE:  # UNKNOWN right after the PR opened: GitHub is still computing
         return result(
             output={"status": "waiting", "pr": number},
@@ -1526,11 +1557,11 @@ def vetoed(ins: dict[str, Any]) -> bool:
 
 
 def disarm(kit: Kit, number: str) -> str:
-    """Turn off an auto-merge request on a reused PR; the reason it could not be, else ''."""
+    """Turn off an auto-merge request on a PR; the reason it could not be, else ''."""
     rc, text = gh_run(kit, ["gh", "pr", "view", number, "--json", "autoMergeRequest"], kit.cwd)
     info = _json(text)
     if rc != 0 or not isinstance(info, dict):
-        return f"cannot read PR {number}'s auto-merge state before pushing a vetoed candidate"
+        return f"cannot read PR {number}'s auto-merge state"
     if not info.get("autoMergeRequest"):
         return ""
     argv = ["gh", "pr", "merge", number, "--disable-auto"]
