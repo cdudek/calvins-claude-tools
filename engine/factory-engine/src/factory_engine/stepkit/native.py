@@ -66,6 +66,7 @@ from factory_engine.stepkit import (
     hidden,
     itemreport,
     proof,
+    publish,
     receipts,
     shots,
     standards,
@@ -78,7 +79,7 @@ from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import NOT_CODE, configured, spec_ids
 from factory_engine.stepkit.findings import FIX_TOUCHES, blocks, finding_files, findings_of
-from factory_engine.stepkit.kit import Kit, Shell, write_evidence
+from factory_engine.stepkit.kit import Kit, Shell, json_head, write_evidence
 from factory_engine.stepkit.plan import next_requirement
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
@@ -325,7 +326,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     target = tasks.target()
     if not target.ok:
         notes.append(f"target: {target.text}")
-    waiting = sync_needs(env, tasks, m)
+    waiting = sync_needs(env, tasks, m, notes)
     rounds = 0
     for rounds in range(1, MAX_ROUNDS + 1):  # noqa: B007
         go = [t for t in tasks.runnable() if tries.get(t, 0) < TASK_TRIES]
@@ -385,11 +386,14 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     return res
 
 
-def sync_needs(env: NativeEnv, tasks: TasksPort, m: dict[str, Any]) -> list[str]:
+def sync_needs(
+    env: NativeEnv, tasks: TasksPort, m: dict[str, Any], notes: list[str]
+) -> list[str]:
     """An earlier milestone this one needs ships as its own PR, and the owner merges it (a squash
     merge leaves no commit of the milestone on the base, so the ledger's `merged` record is the
     only proof): record that merge once `gh` says the hand-off PR merged. Returns the URLs of
-    the hand-off PRs still open, which the build then waits for."""
+    the hand-off PRs still open, which the build then waits for. One at another commit than the
+    checked one is not left to merge by itself, and `notes` says so."""
     recs = tasks.records()
     home = {t["id"]: x["id"] for x in env.plan.get("milestones") or [] for t in x.get("tasks", [])}
     needs = {home[n] for t in m.get("tasks", []) for n in t.get("needs", []) if n in home}
@@ -402,9 +406,14 @@ def sync_needs(env: NativeEnv, tasks: TasksPort, m: dict[str, Any]) -> list[str]
             ["gh", "pr", "view", str(hand["pr"]), "--json",
              "state,url,headRefOid,baseRefName,mergeCommit"], env.ctx.repo)  # fmt: skip
         try:
-            info = json.loads(out) if rc == 0 else {}
+            info = json_head(out) if rc == 0 else {}
         except ValueError:
             info = {}
+        if info and hand.get("headSha") and info.get("headRefOid") != hand["headSha"]:
+            why = f"PR {hand['pr']} of {nm} is not at the checked commit {hand['headSha'][:7]}"
+            kit = Kit(cast(Any, None), env.ctx.repo, env.shell)
+            left = publish.disarm(kit, str(hand["pr"])) if info.get("state") == "OPEN" else ""
+            notes.append("; ".join(filter(None, [why, left])))
         if info.get("state") == "MERGED":
             tasks.add({"t": "merged", "kind": "pr", "M": nm, "pr": hand["pr"],
                        "headSha": info.get("headRefOid"), "base": info.get("baseRefName"),
