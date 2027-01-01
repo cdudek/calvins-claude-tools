@@ -67,6 +67,13 @@ def process_start(pid: int) -> float | None:
         return None
 
 
+def same_start(pid: int, started: float) -> bool | None:
+    """`pid` is the process that started then, not a later one of its number; None when `ps` cannot
+    tell. Linux counts the start from the boot time, which moves when the clock is set."""
+    now = process_start(pid)
+    return None if now is None else abs(now - started) <= 2
+
+
 def lease() -> dict[str, Any]:
     """What a run record says about the process driving it. The start time tells that process
     from a later one that was given its pid."""
@@ -95,9 +102,7 @@ def lease_alive(held: dict[str, Any], last_write: float | None = None) -> bool:
         return False
     except (PermissionError, ValueError, KeyError):
         return True
-    if (now := process_start(pid)) is None:
-        return True
     if "started" in held:
-        return abs(now - float(held["started"])) <= 2  # Linux derives it from the boot time
-    last_write = held.get("at", last_write)
-    return last_write is None or now <= last_write + 2
+        return same_start(pid, float(held["started"])) is not False
+    now, last_write = process_start(pid), held.get("at", last_write)
+    return now is None or last_write is None or now <= last_write + 2
