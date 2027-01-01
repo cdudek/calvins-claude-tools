@@ -10,10 +10,10 @@ import sys
 from pathlib import Path
 from typing import Any, cast
 
-from factory_engine import cleanup, leftovers, repos
+from factory_engine import cleanup, ledger, leftovers, repos
 from factory_engine.record import RunRecord
 from factory_engine.runs import find_run, list_runs
-from factory_engine.schema import BLOCKED
+from factory_engine.schema import BLOCKED, DONE
 from factory_engine.stepkit import publish
 from factory_engine.stepkit.kit import Kit, RealShell
 from factory_engine.store import GitRefStore
@@ -105,6 +105,25 @@ def _disarm(repo: Path, branches: list[str]) -> list[str]:
             continue
         left += [why for r in rows if (why := publish.disarm(kit, str(r["number"])))]
     return left
+
+
+def withdraw(repo: Path, run_id: str) -> None:
+    """A run that stops before it is done takes back what it asked GitHub to merge. A PR that was
+    handed off keeps the request while it is at the checked commit. A child leaves a sibling alone
+    that still waits for its checks."""
+    rec = GitRefStore(repo, run_id).load()
+    slug = (rec.plan.get("change") or {}).get("slug") if rec else None
+    if rec is None or rec.status == DONE or not slug:
+        return
+    own = {str((d.get("output") or {}).get("pr")) for d in rec.data.values()}
+    kit = Kit(cast(Any, None), repo, RealShell())
+    for pr, (sha, over) in publish.armed(ledger.read(repo, str(slug))).items():
+        if "/" in run_id and not over and pr not in own:
+            continue
+        if not (why := publish.disarm(kit, pr, sha if over else "")):
+            continue
+        print(f"WARNING: {run_id} stopped and {why}. That PR may still merge on its own: disable "
+              "auto-merge or close it on GitHub", file=sys.stderr)  # fmt: skip
 
 
 def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int:
