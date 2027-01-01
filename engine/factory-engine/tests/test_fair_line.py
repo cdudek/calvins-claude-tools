@@ -228,6 +228,21 @@ def test_only_a_gone_or_stopped_process_loses_its_place() -> None:
         sleeper.wait()
 
 
+def reads_off(monkeypatch: pytest.MonkeyPatch, by: int) -> None:
+    """From now on `ps` names another second, as on Linux once the clock was set."""
+    real = repos.process_start
+    monkeypatch.setattr(repos, "process_start", lambda pid: (real(pid) or 0.0) + by)
+
+
+@pytest.mark.parametrize("by", [-1, 1])
+def test_a_start_time_a_second_off_costs_nobody_the_place(
+    monkeypatch: pytest.MonkeyPatch, by: int
+) -> None:
+    os.utime(ticket("me", 60, build=True), (0, 0))
+    reads_off(monkeypatch, by)
+    assert names() == ["me"]
+
+
 def test_a_wait_that_ends_in_an_error_leaves_no_place_behind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -298,6 +313,41 @@ def test_the_next_one_stops_it_once_its_turn_is_over(tmp_path: Path) -> None:
     first.wait()
     assert heavy("echo second >> log").wait(60) == 0
     assert not there(pids(tmp_path)[0]) and (tmp_path / "log").read_text() == "second\n"
+
+
+def test_a_wrapper_killed_before_its_command_is_noted_leaves_none_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without that note nobody could ever stop the command."""
+    (ps := tmp_path / "bin" / "ps").parent.mkdir()
+    # once the wrapper has the turn, it asks `ps` only for the note: there it stands still
+    ps.write_text('#!/bin/sh\nls "$FACTORY_HEAVY_LOCK".holders/*.json >/dev/null 2>&1 ||'
+                  ' exec /bin/ps "$@"\ntouch asked\nexec sleep 9\n')  # fmt: skip
+    ps.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ps.parent}{os.pathsep}{os.environ['PATH']}")
+    first = heavy("echo $$ >> pids; sleep 9")
+    until((tmp_path / "asked").exists)
+    first.kill()
+    first.wait()
+    until(lambda: not gate_run.lock_held(gate_run.heavy_lock()), 5)
+    assert not pids(tmp_path)
+
+
+@pytest.mark.parametrize("by", [-1, 1])
+def test_a_start_time_a_second_off_keeps_no_command_alive(
+    monkeypatch: pytest.MonkeyPatch, by: int
+) -> None:
+    left = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        row = {"pid": left.pid, "started": repos.process_start(left.pid), "repo": "r", "suite": "s",
+               "since": 0, "until": time.time() - 60, "wrapper": [os.getpid(), 1.0]}  # fmt: skip
+        gate_run._write("holders", "1", row)
+        reads_off(monkeypatch, by)
+        gate_run._stop_overdue()
+        assert not there(left.pid)
+    finally:
+        left.kill()
+        left.wait()
 
 
 @pytest.mark.parametrize("why", ["another start time", "its turn runs", "its wrapper lives", "old"])

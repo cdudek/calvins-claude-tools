@@ -68,14 +68,20 @@ def _in_turn(line: str, minutes: float, lock: Any, mine: Path) -> int:
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(sig) != signal.SIG_IGN:  # `nohup` stays what it is
             signal.signal(sig, lambda n, _: asked.append(n))
+    # it waits until it is noted: nobody could stop it if this process was killed before that
+    noted, note = os.pipe()
+    shell = f'read -r _ <&{noted} || exit; bash -c "$1" {fd}>&- {noted}<&-; exit $?'
     p = subprocess.Popen(
-        ["bash", "-c", f'bash -c "$1" {fd}>&-; exit $?', "heavy", line],
-        env={**os.environ, TURN: turn.id}, pass_fds=(fd,), start_new_session=True,
+        ["bash", "-c", shell, "heavy", line],
+        env={**os.environ, TURN: turn.id}, pass_fds=(fd, noted), start_new_session=True,
     )  # fmt: skip
     end = time.monotonic() + minutes * 60
     row |= {"wrapper": [row["pid"], row["started"]], "pid": p.pid}
     with contextlib.suppress(OSError):  # a full disk: the limit below holds without the note
         gate_run._write("holders", mine.stem, {**row, "started": repos.process_start(p.pid)})
+    os.write(note, b"\n")
+    os.close(note)
+    os.close(noted)
     while p.returncode is None and not asked and time.monotonic() < end:
         with contextlib.suppress(subprocess.TimeoutExpired):
             p.wait(timeout=0.2)

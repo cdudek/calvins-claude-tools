@@ -197,7 +197,7 @@ def _write(kind: str, name: str, row: dict[str, Any]) -> Path:
 
 def _same(pid: int, started: float | None) -> bool:
     """The process `pid` is still the one that was written down, not a later one of its number."""
-    return alive(pid) and (started is None or repos.process_start(pid) in (None, started))
+    return alive(pid) and (started is None or repos.same_start(pid, started) is not False)
 
 
 def inside() -> bool:
@@ -259,7 +259,7 @@ def _stop_overdue() -> None:
     """A command whose `factory heavy` was killed ends when its turn is over."""
     for _, r in _rows("holders"):
         if r.get("wrapper") and time.time() > r["until"] and not _same(*r["wrapper"]):
-            if r["started"] and repos.process_start(r["pid"]) == r["started"]:
+            if r["started"] and repos.same_start(r["pid"], r["started"]):
                 stop_group(r["pid"])
 
 
