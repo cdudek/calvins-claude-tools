@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from factory_engine import waits
+from factory_engine import end, waits
 from factory_engine.intake import Host, check_intake
 from factory_engine.questions import (
     OPEN,
@@ -190,6 +190,8 @@ def go_on(repo: Path, run_id: str, rec: RunRecord, merged: Callable[[str], bool]
     else:
         fresh = waits.itself(rec.waits) and not waits.again(rec)
         change = waits.met(repo, rec.waits, merged) if fresh else ""
+        if fresh and not change and rec.waits.get("kind") == waits.MERGE:
+            end.withdraw(repo, run_id)  # it follows that PR: still at the checked commit?
     if not change or waits.key(rec.waits, change) in rec.went_on:
         return ""
     if rec.waits.get("kind") == waits.MERGE and rec.status == PARK and not asked:

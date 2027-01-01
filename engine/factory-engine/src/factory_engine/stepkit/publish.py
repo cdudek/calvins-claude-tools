@@ -928,20 +928,30 @@ def pr_refs(kit: Kit, ins: dict[str, Any]) -> tuple[str, str]:
     return str(branch), ship_branch(kit.shell, kit.cwd, str(ship.get("base") or "main"))
 
 
-def armed(rows: list[dict[str, Any]]) -> set[str]:
-    """The PRs GitHub was asked to merge by itself whose commit was not handed off or merged."""
+def armed(rows: list[dict[str, Any]]) -> dict[str, tuple[str, bool]]:
+    """The PRs GitHub was asked to merge by itself: the commit it was asked for last, and whether
+    that commit was handed off or merged."""
     over = {(r.get("pr"), r.get("headSha")) for r in rows if r.get("t") in ("handoff", "merged")}
-    return {r["of"][0] for r in rows if r.get("what") == "arm PR" and tuple(r["of"]) not in over}
+    return {r["of"][0]: (r["of"][1], tuple(r["of"]) in over)
+            for r in rows if r.get("what") == "arm PR"}  # fmt: skip
 
 
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """The step, and after every answer but a handoff or a wait: no PR of it may merge by itself.
-    When that cannot be made sure, the answer is `refused`, whatever it was."""
+    When that cannot be made sure, the answer is `refused`, whatever it was. GitHub compares the
+    commit only when it is asked, so a handoff looks once more; a wait looks at its next visit."""
     res = _release_pr(doc, kit)
-    out = res["output"]
+    out, asked = res["output"], armed(kit.change.records())
+    if out["status"] == "handoff" and not out.get("merged") and out.get("pr") in asked:
+        _, text = gh_run(kit, ["gh", "pr", "view", out["pr"], "--json", "headRefOid"], kit.cwd)
+        head = str((_json(text) or {}).get("headRefOid") or "an unknown commit")
+        if head != out["verifiedHead"]:
+            why = f"PR {out['pr']} is at {head[:17]}, not at the checked {out['verifiedHead'][:7]}"
+            out = {**out, "status": "refused", "why": why}
+            res = {**res, "output": out, "log": why}
     if out["status"] in ("handoff", "waiting"):
         return res
-    if out["status"] == "held" and not armed(kit.change.records()):
+    if out["status"] == "held" and not asked:
         return res  # nothing was ever asked for, and a held plan may have no GitHub yet
     number = out.get("pr") or open_pr(kit, *pr_refs(kit, inputs(doc)))
     why = "cannot look up the open PR" if number is None else disarm(kit, number) if number else ""
@@ -1570,13 +1580,15 @@ def vetoed(ins: dict[str, Any]) -> bool:
     )
 
 
-def disarm(kit: Kit, number: str) -> str:
-    """Turn off an auto-merge request on a PR; the reason it could not be, else ''."""
-    rc, text = gh_run(kit, ["gh", "pr", "view", number, "--json", "autoMergeRequest"], kit.cwd)
+def disarm(kit: Kit, number: str, keep: str = "") -> str:
+    """Turn off an auto-merge request on a PR; the reason it could not be, else ''. A request on
+    a PR that is still at the commit `keep` stays."""
+    ask = ["gh", "pr", "view", number, "--json", "autoMergeRequest,headRefOid"]
+    rc, text = gh_run(kit, ask, kit.cwd)
     info = _json(text)
     if rc != 0 or not isinstance(info, dict):
         return f"cannot read PR {number}'s auto-merge state"
-    if not info.get("autoMergeRequest"):
+    if not info.get("autoMergeRequest") or (keep and info.get("headRefOid") == keep):
         return ""
     argv = ["gh", "pr", "merge", number, "--disable-auto"]
     rc, said = kit.outward("disarm PR", number, do=lambda: gh_run(kit, argv, kit.cwd))

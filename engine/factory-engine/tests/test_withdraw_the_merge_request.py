@@ -9,16 +9,21 @@ from typing import Any
 
 import pytest
 
-from factory_engine import ledger
+from factory_engine import ledger, waits, watch
 from factory_engine.executor import Executor
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.loader import load_flow
+from factory_engine.record import RunRecord
 from factory_engine.schema import StepDef
+from factory_engine.stepkit import native
+from factory_engine.stepkit.fake import FakeTasks
 from factory_engine.stepkit.kit import RealShell
+from factory_engine.stepkit.receipts import WAITING_FOR_MERGE
 from factory_engine.store import GitRefStore
 from tests.conftest import M1
 from tests.test_auto_merge import GREEN, milestone
 from tests.test_executor import plan
+from tests.test_native import FakeAgent, env
 from tests.test_publish import Gh, git
 from tests.test_stepkit import SHA
 
@@ -102,17 +107,47 @@ def test_a_request_that_may_still_be_there_is_said_and_stops_the_run(
     assert first in why  # and why the step stopped in the first place
 
 
+def test_a_push_after_the_request_is_no_handoff() -> None:
+    """GitHub compares the commit only when it is asked; the step looks again before it ends."""
+
+    class Pushed(Github):
+        def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
+            out = super().run(argv, cwd)
+            if "--auto" in argv:
+                self.view["headRefOid"] = "c" * 40
+            return out
+
+    sh = Pushed(on=False, checks=GREEN)
+    out, _ = milestone(sh)
+    assert out["output"]["status"] == "refused" and "not at the checked" in out["output"]["why"]
+    assert not sh.on
+
+
+@pytest.mark.parametrize("head", [SHA, "c" * 40])
+def test_a_build_that_waits_for_a_pr_compares_its_commit(tmp_path: Path, head: str) -> None:
+    hand = {"t": "handoff", "pr": "7", "url": "https://x/pull/7", "M": "M3", "headSha": SHA}
+    sh = Github(checks=GREEN, view={"headRefOid": head})
+    plan = {"milestones": [{"id": "M3", "tasks": [{"id": "T7"}]}]}
+    notes: list[str] = []
+    left = native.sync_needs(
+        env(FakeAgent(), None, tmp_path, plan=plan, shell=sh), FakeTasks({}, recs=[hand]),
+        {"id": "M4", "tasks": [{"id": "T8", "needs": ["T7"]}]}, notes,
+    )  # fmt: skip
+    assert left == ["https://x/pull/7"]
+    assert sh.on is (head == SHA) and bool(notes) is (head != SHA)
+
+
 class Asked(RealShell):
     """Real git; every `gh` call is written down, and PR views say the request is on."""
 
-    def __init__(self, calls: list[str]) -> None:
-        self.calls = calls
+    def __init__(self, calls: list[str], head: str = SHA) -> None:
+        self.calls, self.head = calls, head
 
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
         if argv[0] != "gh":
             return super().run(argv, cwd)
         self.calls.append(" ".join(argv[1:]))
-        return 0, json.dumps({"autoMergeRequest": {"enabledAt": "now"}})
+        return 0, json.dumps({"autoMergeRequest": {"enabledAt": "now"}, "headRefOid": self.head})
 
 
 @pytest.mark.parametrize("how", ["blocked", "crash", "done"])
@@ -148,3 +183,23 @@ def test_a_run_that_stops_takes_back_its_own_request(
         assert ex.run().status == ("done" if how == "done" else "blocked")
     took = [c for c in calls if "--disable-auto" in c]
     assert took == ([] if how == "done" else ["pr merge 7 --disable-auto"])
+
+
+def test_a_handed_off_pr_at_another_commit_loses_the_request_while_the_run_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run is parked for the merge; the watcher looks at the PR each time."""
+    git(tmp_path, "init", "-q", "-b", "main")
+    ledger.add(tmp_path, "x", {"t": "out", "what": "arm PR", "of": ["7", SHA]})
+    ledger.add(tmp_path, "x", {"t": "handoff", "pr": "7", "headSha": SHA})
+    url = "https://github.com/o/r/pull/7"
+    rec = RunRecord(run_id="x", flow="change", status="park", current="milestones",
+                    reason=f"M4 park: `build` -> waiting: {WAITING_FOR_MERGE} {url}",
+                    plan={"change": {"slug": "x"}})  # fmt: skip
+    rec.waits = waits.of(rec)
+    GitRefStore(tmp_path, "x").init(rec)
+    for head, took in ((SHA, False), ("c" * 40, True)):
+        calls: list[str] = []
+        monkeypatch.setattr("factory_engine.end.RealShell", lambda c=calls, h=head: Asked(c, h))
+        assert watch.go_on(tmp_path, "x", rec, lambda _: False) == ""
+        assert ("pr merge 7 --disable-auto" in calls) is took

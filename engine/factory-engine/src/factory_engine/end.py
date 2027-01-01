@@ -108,17 +108,20 @@ def _disarm(repo: Path, branches: list[str]) -> list[str]:
 
 
 def withdraw(repo: Path, run_id: str) -> None:
-    """A run that stops before it is done takes back what it asked GitHub to merge. A child takes
-    back its own PR only: a sibling may still wait for its checks."""
+    """A run that stops before it is done takes back what it asked GitHub to merge. A PR that was
+    handed off keeps the request while it is at the checked commit. A child leaves a sibling alone
+    that still waits for its checks."""
     rec = GitRefStore(repo, run_id).load()
     slug = (rec.plan.get("change") or {}).get("slug") if rec else None
     if rec is None or rec.status == DONE or not slug:
         return
-    prs = publish.armed(ledger.read(repo, str(slug)))
-    if "/" in run_id:
-        prs &= {str((d.get("output") or {}).get("pr")) for d in rec.data.values()}
+    own = {str((d.get("output") or {}).get("pr")) for d in rec.data.values()}
     kit = Kit(cast(Any, None), repo, RealShell())
-    for why in filter(None, (publish.disarm(kit, n) for n in sorted(prs))):
+    for pr, (sha, over) in publish.armed(ledger.read(repo, str(slug))).items():
+        if "/" in run_id and not over and pr not in own:
+            continue
+        if not (why := publish.disarm(kit, pr, sha if over else "")):
+            continue
         print(f"WARNING: {run_id} stopped and {why}. That PR may still merge on its own: disable "
               "auto-merge or close it on GitHub", file=sys.stderr)  # fmt: skip
 
