@@ -9,7 +9,7 @@
 # The contract the app must meet is in docs/deploy.md.
 
 # ── deps: lockfile-frozen install, cached until the manifests change ─────────
-FROM node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS deps
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS deps
 WORKDIR /app
 # .npmrc points @pokbytes at GitHub Packages and reads the token from NODE_AUTH_TOKEN; the token is a BuildKit secret
 # (docker build --secret id=npm_token,env=NODE_AUTH_TOKEN), so it is in no layer and no cache.
@@ -19,7 +19,7 @@ RUN --mount=type=cache,target=/root/.npm --mount=type=secret,id=npm_token \
     NODE_AUTH_TOKEN="$(cat /run/secrets/npm_token)" npm ci --ignore-scripts --no-audit --no-fund
 
 # ── build: Next.js standalone output ─────────────────────────────────────────
-FROM node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS build
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS build
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
@@ -28,7 +28,7 @@ RUN npm run build
 
 # ── migrate-build: bundle the migration runner, so the migrate image needs no node_modules ──
 # CJS on purpose: an ESM bundle cannot express a dynamic require and dies at startup.
-FROM node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS migrate-build
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS migrate-build
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
