@@ -55,7 +55,9 @@ def commit(repo: Path, name: str = "") -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
-def resume(repo: Path, monkeypatch: pytest.MonkeyPatch, head: str, by: str, at: str) -> Any:
+def resume(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, head: str, by: str, at: str, **out: Any
+) -> Any:
     """The steps one resume runs, the record it ends with and what GitHub was asked."""
     asked: list[str] = []
     monkeypatch.setattr("factory_engine.portset.RealShell", lambda: Merged(head, asked))
@@ -73,7 +75,7 @@ def resume(repo: Path, monkeypatch: pytest.MonkeyPatch, head: str, by: str, at: 
         r.visits = {"build": 1, "risk": 1, "suites": 1, "handoff": 40, "fix-ci": 2}
         r.outcomes = {"build": "done", "handoff": "ci-red"}
         r.data = {"build": {"output": {"milestone": PLAN["milestone"]}},
-                  "handoff": {"output": {"status": "ci-red", "pr": "7"}}}  # fmt: skip
+                  "handoff": {"output": {"status": "ci-red", "pr": "7", **out}}}  # fmt: skip
 
     store.update(stopped)
     if by == "parent":
@@ -98,7 +100,9 @@ def test_a_merge_at_the_checked_version_ends_the_milestone(
     assert asked == ["pr list"]  # once
 
 
-@pytest.mark.parametrize("case", ["more on top", "own fix", "never pushed", "no answer"])
+@pytest.mark.parametrize(
+    "case", ["more on top", "own fix", "never pushed", "no answer", "no receipts"]
+)
 def test_any_other_merge_is_tested_as_before(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -114,9 +118,10 @@ def test_any_other_merge_is_tested_as_before(
         head = merged
     if case == "own fix":  # the checkout went on after the push
         commit(repo, "fix.txt")
-    steps, rec, _ = resume(
-        repo, monkeypatch, "" if case == "no answer" else head, "parent", "fix-ci"
-    )
+    # the PR step refused it before: going there again would stop at the same place for ever
+    out = {"status": "refused", "missing": ["gate M1"]} if case == "no receipts" else {}
+    gone = "" if case == "no answer" else head
+    steps, rec, _ = resume(repo, monkeypatch, gone, "parent", "fix-ci", **out)
     assert "suites" in steps and "handoff" not in steps and rec.status != "done"
 
 

@@ -263,6 +263,8 @@ def see_merge(store: Store, flow: Flow, ctx: RunContext) -> None:
         return
     if not rec.visits.get(step) or not ctx.cwd.is_dir():
         return
+    if (rec.data.get(step, {}).get("output") or {}).get("missing"):
+        return  # its receipts do not hold: only the tests make new ones
     kit = Kit(cast(Any, None), ctx.cwd, RealShell())  # git and gh need only the shell and the cwd
     rows = ledger.read(ctx.repo, str(rec.plan["change"]["slug"]))
     if not publish.merged_as_checked(kit, rec.plan, rows):
