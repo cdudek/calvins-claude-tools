@@ -31,6 +31,14 @@ rule. A blank row is a check that did not run, so say so instead of leaving it b
 
 To defend a decision, use `references/examples-and-scripts.md`.
 
+## Words, always
+
+Modes B and C, and mode A when it is given a screen, also run the Words pass, asked for or not:
+follow "The Words pass" in the shared `references/writing.md`, two levels up from this skill's base
+directory, over every text on the screen. Report its findings with the others and close with its
+line (`Words: ran, ...`). It judges and rewrites nothing. Called as one pass of
+`cct:ux-assessment-run`: leave the words to that review's own `words` pass.
+
 ## Scope boundary
 
 Where the repo declares a design system, token and component decisions stay with it;

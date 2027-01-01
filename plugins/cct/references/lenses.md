@@ -101,7 +101,7 @@ accessibility block of `checklist.md` point by point.
 
 ## Writing
 
-`writing.md`: writing for the audience, one vocabulary, the project's voice rules.
+`writing.md`: the Words pass, writing for the audience, one vocabulary.
 
 ## Pattern research
 

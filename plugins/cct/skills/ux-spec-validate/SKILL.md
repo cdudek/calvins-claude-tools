@@ -48,8 +48,8 @@ Shared files are in `references/`, two levels up from this skill's base director
 The verdict is built from completed specialist evidence, not from this skill's own judgement:
 heuristic and Laws of UX findings from `cct:ux-usability-audit`, accessibility from
 `cct:ux-accessibility-audit`, responsive behaviour from `cct:ux-responsive-audit`, conformance
-from `cct:ux-rules-validate`, and the independent critique from `cct:ux-usability-reviewer`. This
-skill reads that evidence, applies the definition of ready in `references/spec.md` and decides.
+from `cct:ux-rules-validate`, the wording from the Words pass of the shared `writing.md` (always),
+and the independent critique from `cct:ux-usability-reviewer`. This skill reads that evidence, applies the definition of ready in `references/spec.md` and decides.
 
 ## Ask once
 

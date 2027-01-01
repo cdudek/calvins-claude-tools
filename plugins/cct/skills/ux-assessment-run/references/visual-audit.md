@@ -64,10 +64,8 @@ Extract actual rendered design system: fonts, colors, heading hierarchy, spacing
 - Only `transform` and `opacity` animated
 - Duration: 50-700ms range
 
-**8. Content & Microcopy** (8 items)
-- Button labels specific ("Save API Key" not "Submit")
-- Active voice, loading states end with `…`
-- Happy talk detection and word count
+**8. Content & Microcopy**
+- Covered by check C11, the Words pass of the shared `writing.md`; file nothing twice
 
 **9. AI Slop Detection** (11 anti-patterns — the blacklist)
 

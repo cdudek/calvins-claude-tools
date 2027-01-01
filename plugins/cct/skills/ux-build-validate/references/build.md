@@ -86,7 +86,9 @@ design-system release. Full rules: the sdlc-run `convergence.md`.
 - Spacing and rhythm.
 - Tokens and colour.
 - Icons and imagery.
-- Copy against `<spec>/screens.md` and the glossary.
+- Copy against `<spec>/screens.md` and the glossary, and the Words pass of the shared `writing.md` on
+  every text, always. A text that differs from the spec is a build finding. A text the spec approved
+  that still breaks a rule goes to Mock Shortcomings with its new words: it does not fail the build.
 - States and behaviour against `<spec>/interaction.md` (when `skips` lists `interaction`: the delta in `<spec>/screens.md`).
 - Moves and Back target against `<spec>/ia.md` (none when `skips` lists `ia`).
 - Accessibility focus ring, contrast, and keyboard route.
@@ -115,6 +117,8 @@ created: YYYY-MM-DD
 
 | Screen | State | Zoom | Result | Evidence |
 |---|---|---|---|---|
+
+Words: ran, <n> texts, <k> findings
 
 ## Findings
 
@@ -153,6 +157,7 @@ pass | fail
 - Blocked capture is reported as `fail`.
 - Every screen-state-zoom cell is pass, fail, or n/a.
 - Findings use P0-P3.
+- The `Words: ran, ...` line is there, also with no finding.
 - No P0-P2 remains when verdict is `pass`.
 - Overflow hiding persistent controls is P2 or worse.
 

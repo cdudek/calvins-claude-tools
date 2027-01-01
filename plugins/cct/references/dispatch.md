@@ -16,10 +16,11 @@ the report by hand.
 | `visual` | The orchestrator opens every image and validates each issue with `visual-pass.md`; checks `<run>/visual.json` before reporting | `conformance` |
 | `conformance` | `cct:ux-rules-validate` against whatever documents exist | `conformance` |
 | `laws` | Every law in `laws-of-ux.md` on every changed screen and state, plus B1-B14 | `laws` |
+| `words` | The Words pass of `writing.md`: UW1-UW10 on every text of every changed screen, comparable ones side by side | `writing` |
 | `ux-usability-reviewer` | `cct:ux-usability-reviewer` in `MODE: review` | any |
 | `heuristics` | Nielsen's ten and the dark patterns from `skills/ux-assessment-run/references/usability-heuristics.md` | `heuristics` |
 | `accessibility` | `cct:ux-accessibility-audit` (WCAG 2.2) and the accessibility block of `checklist.md` | `wcag` |
-| `lenses` | Shneiderman, Maze, the six questions, the rest of `checklist.md`, `writing.md` | `lenses`, `writing` |
+| `lenses` | Shneiderman, Maze, the six questions, the rest of `checklist.md` | `lenses` |
 | `responsive` | `cct:ux-responsive-audit`: code audit always, viewport shots when a server is up | `responsive` |
 | `e2e-coverage` | Read-only search of the e2e suite for specs that exercise the changed surfaces | `e2e-coverage` |
 | `sitemap` | `cct:ux-sitemap-create diff base:<base ref>`: the head's routes against the base's | `sitemap` |
@@ -27,7 +28,7 @@ the report by hand.
 
 ## 2. Always run
 
-These four run on every UX review, whatever the change. The owner required them; the matrix
+These five run on every UX review, whatever the change. The owner required them; the matrix
 can add passes, never remove these.
 
 - **`documents`.** Every review looks for the design documents and reports each missing one,
@@ -41,6 +42,9 @@ can add passes, never remove these.
   applicable or did not run. Its file must pass
   `findings.py validate <file> --expect L1-L30,B1-B14`; a law nobody accounted for is a blank
   coverage row, and the file is re-dispatched.
+- **`words`.** Every text on the changed screens, also when there are few and also when nobody asked.
+  Its file must pass `findings.py validate <file> --expect UW1-UW10`. If its agent fails twice, the
+  orchestrator runs the pass itself: it needs nothing but the texts.
 
 ## 3. The matrix
 
@@ -89,6 +93,8 @@ Each pass gets:
 5. Open every screenshot you judge with the image-reading tool. Give the orchestrator the
    exact paths, observations and issue verdicts from `visual-pass.md`. Save additional captures
    inside the same run so the final inventory includes them.
+6. The words on screen belong to the `words` pass. Every other pass files no wording finding;
+   `conformance` still checks the glossary, and `spec` whether the words match the approved spec.
 
 A pass whose file is missing or fails `validate` is re-dispatched once with the errors. If it
 fails again, it goes under `did_not_run` in the orchestrator's own file with the reason, never

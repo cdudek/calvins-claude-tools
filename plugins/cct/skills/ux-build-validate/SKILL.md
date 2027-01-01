@@ -52,8 +52,8 @@ Shared files are in `references/`, two levels up from this skill's base director
    written before the rename); without one, stop and say `cct:ux-spec-validate` writes it.
 4. Read the asks (`intent.md` `## Asks`, or the brief's `## Owner Asks`), `facts.md` when present,
    and every file in the spec folder.
-5. Read shared files as needed: `finding-format.md`, `checklist.md`, `writing.md`,
-   `visual-pass.md`.
+5. Read `writing.md`, always: its Words pass is part of every build QA. Read the other shared files
+   as needed: `finding-format.md`, `checklist.md`, `visual-pass.md`.
 6. Follow the shared `references/visual-pass.md` for every image: open each with the image-reading
    tool, write the ledger, validate each issue against the repo's conventions. Before reporting,
    run `python3 "${CLAUDE_SKILL_DIR}/../ux-assessment-run/scripts/visual-check.py" "$run" --repo "$PWD"`

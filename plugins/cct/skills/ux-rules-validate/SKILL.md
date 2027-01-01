@@ -83,7 +83,9 @@ Also check:
 - every new or changed component, colour, size and spacing against the design system: the
   shared component the design system names, not a hand-built copy; its tokens, not literal
   values;
-- every new or changed string against the glossary and `writing.md`;
+- every new or changed string against the glossary, and the Words pass of `writing.md` on every text
+  of the changed screens, always (called from `cct:ux-assessment-run`: the glossary only, its `words`
+  pass does the rest);
 - every new interaction that no accepted rule covers: report it as "new behaviour, no rule" with
   the nearest proposed rule, so it can go to the next `cct:ux-decision-log` round;
 - rules marked "not enforced" in the map that this change touches: say so.
@@ -104,7 +106,7 @@ findings in the format of `finding-format.md`, one per departure, each naming th
 (quoted) in the main text and the rule's section in the supporting notes. Use the three verdicts
 in `visual-pass.md` for every issue; permitted departures leave the fix list with a note,
 and uncovered problems go to `cct:ux-decision-log`. Link the ledger and check result.
-Then: rules checked and
+Then: the line of the Words pass; rules checked and
 passed; new behaviour with no rule; enforcement gaps. If there are no departures, say so plainly.
 
 When called from `cct:ux-assessment-run`, return the findings instead of printing them.

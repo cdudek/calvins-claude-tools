@@ -129,7 +129,7 @@ say go. A briefing change is cheap; a wasted audit is not.
 | C8 | **Tables and lists:** click, double-click, Enter, rename, row actions, multi-select, checkboxes, empty rows, cursor. | One row per list |
 | C9 | **Where things open:** every popover, sheet, dialog, menu and page change: trigger, fit, stacking, buttons, Esc and Enter. | One row per surface |
 | C10 | **Levels of detail:** what each dense view shows and what the user would want to show or hide. | Per view: shown today, could be switched |
-| C11 | **Writing for the audience** (`writing.md`). | One finding per string or pattern |
+| C11 | **Words:** the Words pass of `writing.md` over every text of every screen and state, comparable ones side by side. Never left out. | One finding per text: old words, new words, rule; the line `Words: ran, ...` |
 | C12 | **One vocabulary:** term x place for every object, action and state; misspellings; outdated text. | The table; every clash a finding; the glossary proposal |
 | C13 | **Visual design system:** fonts, sizes, colours, spacing, radii, icons, component look against the design system and siblings. | Findings with screenshots side by side |
 | C14 | **Window sizes:** every main screen at every size in `setup.md`. | Screenshots and findings |
@@ -162,7 +162,7 @@ image-reading tool.
 | 1 Concepts and structure | C1, C2, C3, C4, C18. Later, phase 2: C19 synthesis (run `cct:ux-guidelines-write draft`), flows, enforcement map, proposed sitemap (`cct:ux-sitemap-create proposed`) |
 | 2 Navigation, layout, surfaces, states | C5, C6, C9, C16; C19 areas: navigation and return, side panels and detail pages, dialogs menus and popovers, feedback, progress and long operations, local work and external writes, connection to external systems, remembered state, first run and help, motion; checklist: navigation |
 | 3 Controls, tables, detail, visual, sizes | C7, C8, C10, C13, C14 (window sizes through `cct:ux-responsive-audit`); C19 areas: editing, saving and unsaved work, confirmation and undo, lists and selection, forms and validation, search and filters, undo across the app, copy and paste, drag and drop, media playback; checklist: forms, responsive, performance |
-| 4 Words, vocabulary, keys, earlier requests | C11, C12, C15, C17; C19 areas: keyboard and focus, platform conventions; the glossary proposal; checklist: content |
+| 4 Words, vocabulary, keys, earlier requests | C11 (its file must pass `python3 "$F" validate <file> --expect UW1-UW10`), C12, C15, C17; C19 areas: keyboard and focus, platform conventions; the glossary proposal; checklist: content |
 | 5 Accessibility | WCAG 2.2 through `cct:ux-accessibility-audit`; checklist: accessibility; the accessibility rules the guidelines must include |
 | 6, 7 Heuristic evaluators | Every lens in `lenses.md` on the whole app, independently, through `cct:ux-usability-audit`, including C22 (each accounts for every law in its own file; the merge keeps every disagreement); they do not read earlier audits |
 | 8 Heuristic evaluator: Codex | The same, run in the background with `codex exec -s workspace-write -C <its scratch folder> --skip-git-repo-check -o <scratch>/passes/a8.json "<prompt>"` from a script file, the prompt carrying the schema path and the JSON-only instruction. The prompt forbids reading other agents' notes and writing anywhere but its scratch folder. If the configured model needs a newer CLI than installed, run `npx -y @openai/codex@<latest> exec ...` instead. If Codex cannot launch the app, it evaluates the code and says so up front. |
@@ -248,8 +248,8 @@ say so in the report and review from code; that output is BLOCKED for visual rev
 
 ### 3. Pick the passes, then run them in parallel
 
-Read `references/dispatch.md`. The always-run set (`documents`, `visual`, `conformance`, `laws`)
-runs on every review; the matrix adds passes by the shape of the change, and a change you are
+Read `references/dispatch.md`. The always-run set (`documents`, `visual`, `conformance`, `laws`,
+`words`) runs on every review; the matrix adds passes by the shape of the change, and a change you are
 unsure about runs everything. Write `$run/passes/00-review.json` as dispatch.md section 5 says,
 listing every pass not picked under `did_not_run` with `not dispatched: <row>`. Add every pass
 named in `require=` to the picked passes first (the matrix may omit `responsive` for a route-only
@@ -268,6 +268,9 @@ before merge.
 - `heuristics`, `lenses`: `cct:ux-usability-audit`. `accessibility`: `cct:ux-accessibility-audit`.
   `responsive`: `cct:ux-responsive-audit`. Each runs what dispatch.md section 1 names for it.
 - `laws`: the laws pass (shared steps), delegated to `cct:ux-usability-audit`.
+- `words`: "The Words pass" in `references/writing.md` over every text on every changed screen; the
+  file must pass `python3 "$F" validate <file> --expect UW1-UW10`. The agent reads the rules, judges
+  and rewrites nothing.
 - `conformance`: `cct:ux-rules-validate <n>` (local form: `base=<ref> head=<ref> worktree=<path>`) with the screenshots folder and the documents table.
 - `e2e-coverage`: read-only, no server. One finding per new or substantially changed surface that
   no e2e spec exercises, with `cct:test-suite-run` named as the recommendation. It never writes tests.

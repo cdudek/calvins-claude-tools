@@ -46,7 +46,8 @@ Write the gaps, departures, and missing rules.
 6. For each component, search the code for current callers.
 7. Count callers and list files.
 8. State the implication for other screens.
-9. Check every string against the glossary and writing rules.
+9. Check every string against the glossary and run the Words pass of `writing.md` on it, always. The
+   Words section opens with the pass's line (`Words: ran, ...`) and names the rule in Result.
 10. Check screen goals, audience scenes, and object taxonomy.
 11. List deliberate inconsistencies for the owner.
 12. Propose missing guidelines and their home document.
