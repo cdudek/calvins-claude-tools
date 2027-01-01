@@ -505,7 +505,7 @@ def walk_change(tmp: Path, holdout: str | None) -> tuple[RunRecord, list[str]]:
     assert stage["tier"] == "normal"
     scored = {"outcome": "tiered", "output": stage}
     script: dict[str, list[Any]] = {
-        "preflight": ["passed"], "risk": [scored, scored], "suites": ["passed"] * 2,
+        "preflight": ["passed"], "risk": [scored, scored], "checks": ["clear"] * 2, "suites": ["passed"] * 2,
         "gate": ["passed"] * 2, "ship": ["integrate"] * 2, "integrate": ["merged"],
         "architecture-check": [{"outcome": "current",
                                 "output": {"stale": [], "missing": [], "report": "r"}}],

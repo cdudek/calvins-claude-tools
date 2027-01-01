@@ -206,3 +206,19 @@ def test_a_resume_at_a_red_look_looks_again(tmp_path: Path) -> None:
 
     store.update(parked)
     assert ex.run(resume=True).status == "done" and ports.visited()[0] == "checks"
+
+
+def test_a_green_look_is_no_repeat_for_the_stall_guard_and_a_red_one_is() -> None:
+    """Three stations again with an open item and no new commit never parked a run."""
+    flow = load_merged(SHIPPED / "flows" / "milestone.yaml")[0]
+    ex = Executor(flow, DEFS, MemoryStore(), ScriptedPorts({}).ports, EventLog())
+    counted: list[str] = []
+    ex._stall = lambda r, sid: counted.append(sid)  # type: ignore[method-assign]
+    for look_says, want in (("clear", ["suites"]), ("bug", ["checks", "fix-checks"])):
+        counted.clear()
+        script = {"checks": [look_says], "suites": ["environment"], "fix-checks": ["exhausted"]}
+        ex.store, ex.ports = MemoryStore(), ScriptedPorts(script).ports
+        ex.start({**PLAN})
+        ex.store.update(lambda r: setattr(r, "current", "checks"))
+        ex.run()
+        assert counted == want
