@@ -915,6 +915,20 @@ def already_merged(
     return res
 
 
+def merged_as_checked(kit: Kit, plan: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    """A person merged the PR with exactly the candidate: a commit the engine pushed, which it only
+    does once the receipts are complete, and with the very files of this checkout."""
+    ship, slug = dict(plan.get("shipping") or {}), dict(plan["change"])["slug"]
+    pushed = {r["of"][1] for r in rows if r.get("what") == "push" and r.get("rc") == 0}
+    if not pushed:
+        return False
+    head = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip()
+    branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{slug}"
+    base = ship_branch(kit.shell, kit.cwd, str(ship.get("base") or "main"))
+    _, done = merged_pr(kit, branch, base, head, pr_base(kit, {"shipping": ship}))
+    return done in pushed and tree_empty(kit, head, done)
+
+
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
     ship = dict(ins.get("shipping") or {})
