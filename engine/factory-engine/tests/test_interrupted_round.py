@@ -210,6 +210,23 @@ def test_a_round_stopped_after_a_refusal_goes_on_too(w: World) -> None:
     assert rounds(w) == [GAP1] and (w.ms / "src/a.ts").read_text() == "a2\n", res.log
 
 
+def test_a_round_whose_tests_were_cut_off_goes_on_uncharged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = World(tmp_path, tests={"related": "test -f ../fast || sleep 5 # {files}"})
+    assert w.t.target().ok
+    monkeypatch.setattr("factory_engine.tasks.TIMEOUT", 0.3)
+    agent = Builder(commit("src/a.ts", "a2\n"))
+    res = fix(w, agent)
+    assert "could not be checked" in res.unavailable and res.output is None
+    assert len(agent.calls) == 1 and rounds(w) == [] and attempts(w) == 1  # the round's own charge
+    monkeypatch.setattr("factory_engine.tasks.TIMEOUT", 60)
+    (w.t.worktree(GAP1).parent / "fast").touch()
+    res = fix(w, Builder())  # nothing left to build
+    assert res.output is not None and res.output["status"] == "done", res.log
+    assert rounds(w) == [GAP1] and attempts(w) == 1
+
+
 def test_the_branch_an_older_engine_orphaned_is_taken_up_by_the_next_round(w: World) -> None:
     """The older engine wrote no mark: the round's grant is the last word on it."""
     w.t.grant("gap", ["src/a.ts"], "review: x", GAP1)
