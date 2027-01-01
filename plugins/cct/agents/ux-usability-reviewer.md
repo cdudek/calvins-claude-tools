@@ -65,7 +65,7 @@ skills from other plugins.
 | Greenfield design brief | `design-system-write`, `cct:design-frontend-write` |
 | Accessibility audit request | `ux-accessibility-audit` |
 | Dark mode / theming / token questions | the repo's `DESIGN.md` or token files; `design-system-write` if none exists |
-| Microcopy / errors / empty states | `ux-copy-write` |
+| Microcopy / errors / empty states | the Words pass (item 3 above); `ux-copy-write` itself only in `MODE: copilot`, because it writes |
 | Motion / animation | `cct:ux-assessment-run` (Motion & Animation category + hard rules) |
 | Figma mockup → code | `figma:figma-use`, `figma:figma-code-connect` (external Figma plugin) |
 | Multiple visual directions wanted | `cct:design-frontend-write` |

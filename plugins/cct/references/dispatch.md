@@ -98,7 +98,8 @@ Each pass gets:
 
 A pass whose file is missing or fails `validate` is re-dispatched once with the errors. If it
 fails again, it goes under `did_not_run` in the orchestrator's own file with the reason, never
-silently. Exception: a missing or invalid `visual` pass blocks the review; never drop it.
+silently. Two exceptions: a missing or invalid `visual` pass blocks the review, and a failed `words`
+pass is run by the orchestrator itself. Never drop either.
 A pass that ran without its agent (for example `ux-usability-reviewer` run from `lenses.md`)
 sets `degraded` to say so, and the report prints a banner.
 

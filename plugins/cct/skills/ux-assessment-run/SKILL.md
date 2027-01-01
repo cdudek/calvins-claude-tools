@@ -86,7 +86,8 @@ findings list every exception (`EX-<n>`) relied on. Every agent returns JSON in 
   `python3 "$F" validate <file> --expect L1-L30,B1-B14`.
 - **Merge by script** (steps below, identical for both scopes): validate; a failing pass is sent
   back once with the errors, then goes under `did_not_run` and its file leaves `passes/`; the
-  mandatory `visual` pass is never dropped. `python3 "$F" merge passes/*.json --skill
+  mandatory `visual` pass is never dropped, and a failed Words pass (`words`, or C11 in `scope=app`) is
+  run by you. `python3 "$F" merge passes/*.json --skill
   cct:ux-assessment-run -o merged.json` removes exact duplicates only (same id, same place),
   lists every source, and never splits or drops. Settle every disagreement in the merge's `notes`
   with `conflicts.md` by correcting the pass file (its `impact`, or a `conflict` line and the
@@ -283,7 +284,7 @@ Every step is a command; the markdown is its output.
 
 1. Reconcile every pass's visual issues, run `visual-check.py` (shared steps), then
    `python3 "$F" validate "$run"/passes/*.json`. A missing or invalid `visual` findings file
-   blocks the review; a failing pass is re-dispatched once, then goes under `did_not_run` in
+   blocks the review; a failing pass is re-dispatched once, then goes under `did_not_run` (`words`: run it yourself) in
    `00-review.json`.
 2. `python3 "$F" merge "$run"/passes/*.json --skill cct:ux-assessment-run -o "$run/merged.json"`.
 3. Read the merge's `notes`; settle every disagreement and rule conflict with
