@@ -436,6 +436,7 @@ def _propose_repo(
         )
         if _git(shell, wt, "commit", "-m", msg)[0] != 0:
             return f"{p['key']}: commit failed"
+        head = _git(shell, wt, "rev-parse", "HEAD")[1].strip()
         rc, out = _git(shell, wt, "push", "-u", "origin", branch)
         if rc != 0:
             return f"{p['key']}: push failed: {out.strip()[-200:]}"
@@ -462,7 +463,7 @@ def _propose_repo(
         link = url.strip().splitlines()[-1] if url.strip() else ""
         if not link or not load_auto_merge(repo):
             return f"{p['key']}: PR {link or '(none)'}"
-        refused = arm_auto_merge(shell, wt, link)
+        refused = arm_auto_merge(shell, wt, link, head)
         return f"{p['key']}: PR {link}, " + (refused or "merging when CI is green")
     finally:
         _git(shell, repo, "worktree", "remove", "--force", str(wt))
