@@ -74,12 +74,17 @@ def gh_run(kit: Kit, argv: list[str], cwd: Path | None = None) -> tuple[int, str
     return rc, out
 
 
+def head_of(kit: Kit) -> str:
+    return kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip()
+
+
 # ---- integrate ----
 
 
 def integrate_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     m = milestone_of(doc)
-    code = kit.change.code_sha("HEAD", kit.cwd) or ""
+    head = head_of(kit)  # read once: the receipts are checked for this commit, and it is merged
+    code = kit.change.code_sha(head, kit.cwd) or ""
     ins = inputs(doc)
     missing = receipts.milestone_missing(
         kit.change.records(), m, code, kit.change.holdout_digest(), receipts.verify_runs(ins)
@@ -87,7 +92,7 @@ def integrate_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if missing:
         return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
     status, log = integrate.integrate(
-        kit, m["id"], dict(ins.get("shipping") or {}), dict(ins["change"])["slug"]
+        kit, m["id"], dict(ins.get("shipping") or {}), dict(ins["change"])["slug"], head
     )
     return result(output={"status": status}, log=log)
 
@@ -933,7 +938,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return result(output={"status": "refused", "why": why}, items=items or None, log=why)
     if tier := approved_tier(parent):  # the owner's recorded tier stands for a plan with none
         ins = {**ins, "plannedTier": ins.get("plannedTier") or tier}
-    code = kit.change.code_sha("HEAD", kit.cwd) or ""
+    checked = head_of(kit)  # the receipts below are checked for this commit: no other is pushed
+    code = kit.change.code_sha(checked, kit.cwd) or ""
     only = milestone_of(doc) if ins.get("scope") == "milestone" else None
     if (
         only and ins.get("autoMerge") is not False
@@ -986,9 +992,11 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not only:  # the snapshots against the approved baseline, then the new baseline joins the PR
         unasked, approve = ui_baseline(kit, leg["slug"], pr_base(kit, ins))
         ins = {**ins, "uiUnasked": unasked, "uiBaseline": approve}
-    rc, sha = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
-    src_head = sha.strip()
-    src = sha.strip()
+    src = src_head = head_of(kit)
+    same = ["git", "diff", "--quiet", checked, src_head, "--", ".", f":!{baseline.BASELINE}"]
+    if src_head != checked and kit.shell.run(same, kit.cwd)[0] != 0:  # not the baseline's commit
+        why = f"HEAD moved from the checked {checked[:7]} to {src_head[:7]}: it is checked first"
+        return result(output={"status": "stale", "pr": ""}, log=why)
     if ship.get("integration"):
         # the receipts bind to HEAD, so HEAD is the candidate: a fix after the last milestone
         # (fix-architecture, a gap round) lives only there. Publish the ref only when it is
@@ -1016,7 +1024,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         src = src_head  # the verified commit itself: the ref may move before the push
     ref = pr_base(kit, ins)
     if ref:  # a loosened gate opens the PR for the owner: no auto-merge, each one listed
-        rc, diff = kit.shell.run(["git", "diff", "-U0", "--no-renames", f"{ref}...HEAD"], kit.cwd)
+        since = ["git", "diff", "-U0", "--no-renames", f"{ref}...{src_head}"]
+        rc, diff = kit.shell.run(since, kit.cwd)
         ins = {**ins, "loosened": loosenings(diff) if rc == 0 else []}
     if test_edit_granted(kit.change.records()):  # the edit merges itself only on green hidden tests
         rows = [r for r in kit.change.hidden_results() if r.get("codeSha") == code]
@@ -1280,7 +1289,8 @@ def release_merge(
         and not vetoed(ins)
     ):
         # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
-        # required checks are green, and only for the head verified here. An `ask` tier, or no
+        # required checks are green. It arms only for the head verified here; a push that comes
+        # after the request is not covered by it. An `ask` tier, or no
         # rules file, is never armed; a refused request leaves the PR to the owner.
         arm = ["gh", "pr", "merge", number, "--squash", "--auto", "--match-head-commit", candidate]
         rc, said = kit.outward("arm PR", number, candidate, do=lambda: gh_run(kit, arm, kit.cwd))
@@ -1360,6 +1370,10 @@ def run_local_ci(
     start = kit.now()
     with gate_run.heavy_slot(kit.cwd, "local CI"):
         rc, text = kit.shell.run(["bash", "-c", command], kit.cwd)
+    now = head_of(kit)
+    if now != candidate and not tree_empty(kit, candidate, now):  # it tested something else
+        why = f"HEAD moved to {now[:7]} while local CI ran on {candidate[:7]}: no verdict"
+        return result(output={"status": "stale", "pr": number}, log=why)
     verdict = "PASS" if rc == 0 else f"FAIL (exit {rc})"
     tail = "\n".join(text.strip().splitlines()[-LOCAL_TAIL:])
     body = "\n".join([
