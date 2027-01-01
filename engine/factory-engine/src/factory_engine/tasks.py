@@ -117,7 +117,8 @@ def owner_note(res: integrity.Result) -> str:
 @dataclass
 class Out:
     """One command's answer. `kind` (finish): accepted | nochange | blocked | refused | owner |
-    waiting | pending; (start): started | merged | conflict (it cannot take the milestone head)."""
+    waiting | pending | unavailable (the tests ran out of time: no result, the task stays open);
+    (start): started | merged | conflict (it cannot take the milestone head)."""
 
     ok: bool
     text: str = ""
@@ -1662,8 +1663,9 @@ class Tasks:
                     text=True, errors="replace", timeout=TIMEOUT,
                 )  # fmt: skip
                 code, text = p.returncode, p.stdout + p.stderr
-            except subprocess.TimeoutExpired:
-                code, text = 1, f"timed out after {TIMEOUT} s"
+            except subprocess.TimeoutExpired:  # no result of the code: nothing is charged
+                why = f"{task} could not be checked: stopped after {TIMEOUT} s: `{cmd[:200]}`"
+                return Out(False, why, "unavailable")
             if code == 0:
                 continue
             if note := missing(self.env, wt):

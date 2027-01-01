@@ -61,6 +61,11 @@ class RealShell:
         return code, text
 
 
+def cut_off(argv: list[str], code: int, text: str) -> bool:
+    """`RealShell` ended the command at its limit: no result of what it checks."""
+    return code == 127 and text == str(subprocess.TimeoutExpired(argv, TIMEOUT))
+
+
 def json_head(text: str) -> Any:
     """The JSON value at the start of a command's output. The shell appends stderr after stdout
     and `gh pr view` adds a hint there, so `json.loads(out)` fails on a good answer."""

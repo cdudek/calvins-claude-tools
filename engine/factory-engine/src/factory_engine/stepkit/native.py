@@ -585,7 +585,8 @@ def _session_visit(
     # a refused visit's live proof is kept too: the resumed visit may report less (its proof still
     # has to fit its own transcript and the final code to count)
     if not fin.dirty:  # uncommitted work is not what HEAD (and the release) holds
-        text += record_evidence(tasks, said.output, m["id"], SESSION, sha, said.log_name)
+        seen = record_evidence(tasks, said.output, m["id"], SESSION, sha, said.log_name)
+        text += "" if word == "unavailable" else seen  # that text is the run's stop reason
     return word, text
 
 
@@ -914,7 +915,8 @@ def _task_visit(
     task: dict[str, Any],
     refused: str | None = None,
 ) -> tuple[str, str]:
-    """One builder visit: (accepted | owner | failed | start-failed, what finish said)."""
+    """One builder visit: (accepted | owner | failed | start-failed | unavailable, what finish
+    said)."""
     started = tasks.start(task["id"])
     if started.kind == "merged":
         return "accepted", started.text
@@ -957,7 +959,7 @@ def _task_visit(
     text = fin.text[-1500:]
     if fin.ok:
         text += record_evidence(tasks, said.output, m["id"], task["id"], sha, said.log_name)
-    elif word != "owner":
+    elif word not in ("owner", "unavailable"):
         have = [*owned_files(task), *granted]
         asked = (said.output or {}).get("needs")
         names = [p for p in asked if isinstance(p, str)] if isinstance(asked, list) else []
@@ -971,8 +973,9 @@ def _task_visit(
 
 
 def _word(fin: Out) -> str:
-    """What a finish came to, for the build loop: accepted | owner | blocked | waiting | failed."""
-    known = ("owner", "blocked", "waiting")
+    """What a finish came to, for the build loop: accepted | owner | blocked | waiting |
+    unavailable | failed."""
+    known = ("owner", "blocked", "waiting", "unavailable")
     return "accepted" if fin.ok else fin.kind if fin.kind in known else "failed"
 
 
@@ -1361,6 +1364,8 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
                 output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
                 log=f"{note}{kind}: refused twice for the same files: {', '.join(sorted(same))}",
             )
+    if fin.kind == "unavailable":  # no result: the round stays open for the resumed run
+        return stopped(Result(unavailable=fin.text))
     if not fin.ok and ENGINE_ERROR in fin.text:  # no fix pass changes it: park with why
         return Result(
             output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},

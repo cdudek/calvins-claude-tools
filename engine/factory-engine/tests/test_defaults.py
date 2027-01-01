@@ -162,6 +162,25 @@ def test_a_park_then_default_retry_then_the_same_park_waits_for_the_owner() -> N
     assert len(rec.defaulted) == 1 and len(t.asks) == 1 and not t.get("2").closed
 
 
+def test_a_check_cut_off_again_after_one_retry_waits_for_the_owner() -> None:
+    flow, defs = custom({"build": {"outcomes": ["done"]}},
+                        [{"id": "build", "uses": "build", "next": {"done": "done"}}])  # fmt: skip
+    t = FakeTracker(author="owner")
+    t.create("run", "b")
+    store = MemoryStore()
+    cut = {"output": None, "unavailable": "T1 could not be checked: stopped after 900 s: `x`"}
+    ports = ScriptedPorts({"build": [cut, cut, "done"]})
+    ex = Executor(flow, defs, store, ports.ports, run_id="r",
+                  after_run=surfacer(store, t))  # fmt: skip
+    ex.start({}, {"id": "1"})
+    rec = ex.run()
+    assert rec.status == "blocked" and "could not be checked" in rec.reason
+    assert [(q["status"], q.get("by")) for q in rec.questions] == [
+        ("answered", "default"), ("open", None)
+    ]  # fmt: skip
+    assert len(ports.agent_calls()) == 2  # no third build by itself
+
+
 def test_a_default_retry_does_not_clear_the_guard_but_an_owner_retry_does(repo: Path) -> None:  # noqa: F811
     store, t = stopped(repo, recent=[["build", "d1"], ["build", "d1"]])
     assert surface(store, t).recent == [["build", "d1"], ["build", "d1"]]

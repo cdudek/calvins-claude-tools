@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from factory_engine import cli_go, config
@@ -68,6 +69,23 @@ def test_builder_fix_stops_at_an_unavailable_builder_without_finish(tmp_path: Pa
         call("x", milestone=MS, kind="builder", log="boom"), env(Gone({"builder"}), tasks, tmp_path)
     )
     assert res.unavailable == LIMIT and "finish" not in tasks.cmds()
+
+
+CUT = "T1 could not be checked: stopped after 900 s: `npm test`"
+
+
+@pytest.mark.parametrize("session", [False, True])
+def test_a_hand_back_cut_off_stops_the_build_and_never_returns_to_the_builder(
+    tmp_path: Path, session: bool
+) -> None:
+    tasks, agent = FakeTasks({"runnable": Out(True, "T1")}), FakeAgent()
+    tasks.replies["start"] = lambda t: Out(True, t, "started", tmp_path / "wt")
+    tasks.replies["finish"] = tasks.replies["finish_session"] = Out(False, CUT, "unavailable")
+    tasks.replies["session_tasks"] = Out(True, "T1")
+    ms = {"id": "M1", "tasks": [{"id": "T1", "files": ["a"]}], "session": session}
+    res = native.build_tasks(call("x", milestone=ms), env(agent, tasks, tmp_path))
+    assert res.unavailable == CUT and res.output is None  # the task stays open, nothing is judged
+    assert len(agent.calls) == 1
 
 
 def test_security_review_has_no_fallback_reviewer_for_an_unavailable_one(tmp_path: Path) -> None:

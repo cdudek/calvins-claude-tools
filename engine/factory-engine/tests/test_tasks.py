@@ -272,6 +272,20 @@ def test_a_failing_hand_back_command_refuses_with_its_output(tmp_path: Path) -> 
     assert "boom src/a.ts" in out.text
 
 
+def test_a_hand_back_that_runs_out_of_time_blames_nobody(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tasks, "TIMEOUT", 0.3)
+    world = World(tmp_path, tests={"related": "echo 1 failed; sleep 5 # {files}"})
+    world.t.target()
+    was = git(world.ms, "rev-parse", "HEAD")
+    world.build("T1", {"src/a.ts": "a2\n"})
+    out = world.t.finish("T1")
+    assert out.kind == "unavailable" and not out.ok and "T1 could not be checked" in out.text
+    assert "tests fail" not in out.text and git(world.ms, "rev-parse", "HEAD") == was
+    assert [r for r in ledger.read(world.main, SLUG) if r["t"] == "attempt"] == []
+
+
 def test_hand_back_runs_the_nearby_unit_tests_of_a_changed_source(tmp_path: Path) -> None:
     ms = {**M1, "tasks": [{"id": "T1", "files": ["src/alpha.ts"]}]}
     world = World(tmp_path, tests={"unit": "echo ran {tests} >> ../ran.log"}, milestones=[ms])

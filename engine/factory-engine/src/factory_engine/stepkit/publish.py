@@ -43,7 +43,7 @@ from factory_engine.stepkit import (
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.findings import advice, findings_of
-from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
+from factory_engine.stepkit.kit import Kit, cut_off, inputs, milestone_of, result
 from factory_engine.stepkit.risk import (
     approved_tier,
     owner_state,
@@ -1421,12 +1421,13 @@ def run_local_ci(
 
     start = kit.now()
     with gate_run.heavy_slot(kit.cwd, "local CI"):
-        rc, text = kit.shell.run(["bash", "-c", command], kit.cwd)
+        rc, text = kit.shell.run(argv := ["bash", "-c", command], kit.cwd)
     now = head_of(kit)
     if now != candidate and not tree_empty(kit, candidate, now):  # it tested something else
         why = f"HEAD moved to {now[:7]} while local CI ran on {candidate[:7]}: no verdict"
         return result(output={"status": "stale", "pr": number}, log=why)
-    verdict = "PASS" if rc == 0 else f"FAIL (exit {rc})"
+    cut = cut_off(argv, rc, text)
+    verdict = "PASS" if rc == 0 else "NOT CHECKED, out of time" if cut else f"FAIL (exit {rc})"
     tail = "\n".join(text.strip().splitlines()[-LOCAL_TAIL:])
     body = "\n".join([
         "## Local CI",
@@ -1445,6 +1446,9 @@ def run_local_ci(
     kit.outward("comment PR", number, candidate, verdict, do=lambda: gh_run(kit, say, kit.cwd))
     if rc == 0:
         return None
+    if cut:  # no repair: no check said that the code is wrong
+        why = f"PR {number} could not be checked: local CI `{command}` was stopped at its limit"
+        return result(output={"status": "refused", "pr": number, "why": why}, log=why)
     return result(
         output={"status": "ci-red", "pr": number},
         log=f"local CI `{command}` is red on PR {number} (exit {rc}):\n{tail}",

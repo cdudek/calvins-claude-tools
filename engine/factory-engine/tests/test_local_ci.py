@@ -7,12 +7,14 @@ runs that failed for billing, are ignored."""
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from factory_engine import ci_bootstrap as ci
+from factory_engine.stepkit import kit
 from tests.test_auto_merge import MS
 from tests.test_ci_bootstrap import Gh as CiGh
 from tests.test_publish import Gh, ship_it
@@ -89,6 +91,30 @@ def test_a_pass_on_this_head_is_not_run_again() -> None:
     again = LocalGh()
     ship_it(again, recs=leg.recs)
     assert not calls(again, "bash", "-c") and not calls(again, "gh", "pr", "comment")
+
+
+def test_local_ci_that_runs_out_of_time_is_not_red() -> None:
+    class Slow(LocalGh):
+        def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
+            _, text = super().run(argv, cwd)
+            if argv[:2] != ["bash", "-c"]:
+                return _, text
+            return 127, str(subprocess.TimeoutExpired(argv, kit.TIMEOUT))
+
+    sh = Slow(view={"headRefName": "release/x"})
+    out, leg = ship_it(sh, **MS)
+    why = out["output"]["why"]
+    assert out["output"]["status"] == "refused" and "could not be checked" in why  # no fix round
+    assert not [r for r in leg.recs if r["t"] == "local-ci"] and not calls(sh, "gh", "pr", "merge")
+    (comment,) = calls(sh, "gh", "pr", "comment")
+    assert "NOT CHECKED, out of time" in comment[-1] and "FAIL" not in comment[-1]
+
+
+def test_the_shell_says_when_it_ended_a_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(kit, "TIMEOUT", 0.2)
+    for line, cut in (("sleep 5", True), ("echo timed out after 0.2 seconds; exit 127", False)):
+        argv = ["bash", "-c", line]
+        assert kit.cut_off(argv, *kit.RealShell().run(argv)) is cut
 
 
 def test_a_candidate_without_the_base_tip_is_stale_before_local_ci_runs() -> None:
