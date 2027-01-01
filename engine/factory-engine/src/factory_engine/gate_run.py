@@ -35,10 +35,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_paths, compare, ledger, leftovers, repo_commands
+from factory_engine import ci_paths, compare, ledger, leftovers, repo_commands, repos
 from factory_engine.basetip import cut_ref
 from factory_engine.integrity import check, merge_subjects, merged_task
-from factory_engine.node_pin import missing
+from factory_engine.node_pin import TURN, missing, turn
 from factory_engine.plancheck import setup_command
 from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
@@ -173,6 +173,83 @@ def heavy_lock() -> Path:
     return Path(os.environ.get("FACTORY_HEAVY_LOCK") or Path.home() / ".cache/factory/heavy.lock")
 
 
+def _rows(kind: str) -> list[tuple[Path, dict[str, Any]]]:
+    """What lies beside the lock: `holders` (who has the turn) or `line` (who waits), by name."""
+    lock, rows = heavy_lock(), []
+    for f in sorted(lock.with_name(f"{lock.name}.{kind}").glob("*.json")):
+        with contextlib.suppress(OSError, ValueError):
+            rows.append((f, json.loads(f.read_text())))
+    return rows
+
+
+def _place(kind: str, name: str) -> Path:
+    return heavy_lock().with_name(f"{heavy_lock().name}.{kind}") / f"{name}.json"
+
+
+def _write(kind: str, name: str, row: dict[str, Any]) -> Path:
+    file = _place(kind, name)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    (tmp := file.with_suffix(f".{threading.get_ident()}")).write_text(json.dumps(row))
+    os.replace(tmp, file)
+    return file
+
+
+def _same(pid: int, started: float | None) -> bool:
+    """The process `pid` is still the one that was written down, not a later one of its number."""
+    return alive(pid) and (started is None or repos.process_start(pid) in (None, started))
+
+
+def inside() -> bool:
+    """This process was started inside the turn that runs now."""
+    mine = os.environ.get(TURN)
+    return bool(mine) and any(
+        r.get("turn") == mine and alive(r["pid"]) for _, r in _rows("holders")
+    )
+
+
+STALE, MOVES_UP = 10.0, 3600.0  # seconds: no touch in the line; a single job counts as a build
+
+
+def in_line() -> list[dict[str, Any]]:
+    """Who waits, in order: builds, then single jobs; within each who asked first. One that does
+    not touch its file is passed over only when its process is gone or stopped: after a sleep of
+    the machine no file is fresh, and nobody may lose the place."""
+    waiting = []
+    for f, r in _rows("line"):
+        with contextlib.suppress(FileNotFoundError):
+            if time.time() - f.stat().st_mtime > STALE:
+                if not _same(r["pid"], r["started"]):
+                    f.unlink()
+                    continue
+                stat = ["ps", "-o", "stat=", "-p", str(r["pid"])]
+                if subprocess.run(stat, capture_output=True, text=True).stdout.startswith("T"):
+                    continue
+            single = not r["build"] and time.time() - r["since"] < MOVES_UP
+            waiting.append({**r, "file": str(f), "key": (single, r["since"], f.name)})
+    return sorted(waiting, key=lambda r: r["key"])
+
+
+def stop_group(pid: int) -> None:
+    """End the process group `pid`: ask, wait 5 seconds, then kill. Nothing is sent once it is
+    empty: only from then on can its number belong to somebody else."""
+    for sig in (signal.SIGTERM, *[0] * 50, signal.SIGKILL, *[0] * 20):
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)  # our own child counts as there until it is collected
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError):  # macOS says the second of a dead group
+            return
+        time.sleep(0.1)
+
+
+def _stop_overdue() -> None:
+    """A command whose `factory heavy` was killed ends when its turn is over."""
+    for _, r in _rows("holders"):
+        if r.get("wrapper") and time.time() > r["until"] and not _same(*r["wrapper"]):
+            if r["started"] and repos.process_start(r["pid"]) == r["started"]:
+                stop_group(r["pid"])
+
+
 def heavy_holder(default: str = "another run") -> str:
     """'<suite> in <repo> (pid N)' of a live run holding a heavy slot; a dead holder's file goes."""
     lock = heavy_lock()
@@ -210,15 +287,21 @@ class Busy(Exception):
 
 
 def take_heavy(
-    jobdir: Path, heavy: dict[str, str], within: float | None = None
+    jobdir: Path, heavy: dict[str, Any], within: float | None = None
 ) -> tuple[Any, Path]:
-    """Block until this run holds the one heavy lock; the 900 s limit starts after. Admission
+    """Block until this run holds the one heavy lock; the 900 s limit starts after. Only the first
+    in the line tries it (an older engine has no place there: it just tries). Admission
     pauses while memory pressure is critical and resumes after three calm reads. Returns the open
     lock file and the holder file. `Busy` when `within` seconds were not enough."""
     until = None if within is None else time.monotonic() + within
     lock = heavy_lock()
     lock.parent.mkdir(parents=True, exist_ok=True)
     f = open(lock, "a+")  # noqa: SIM115 - held for the run's life, closed by the caller
+    me = {"pid": os.getpid(), "started": repos.process_start(os.getpid()),
+          "repo": heavy.get("repo", ""), "suite": heavy.get("suite", "")}  # fmt: skip
+    name = f"{os.getpid()}-{threading.get_ident()}"
+    ask = {**me, "since": time.time(), "build": not heavy.get("single")}
+    place = _write("line", name, ask)
     marker, poll = jobdir / "queued", float(os.environ.get("FACTORY_PRESSURE_POLL", "1"))
 
     def mark(**kw: str) -> None:  # the marker `queue_note` reads
@@ -228,8 +311,10 @@ def take_heavy(
     while True:
         if tried and until is not None and time.monotonic() > until:
             f.close()
+            place.unlink(missing_ok=True)
             raise Busy("memory pressure" if paused else heavy_holder())
         tried = True
+        _write("line", name, ask)
         if pressure_critical():
             paused, calm = True, 0
             mark(reason="memory pressure is critical")
@@ -242,33 +327,31 @@ def take_heavy(
                 continue
             paused = False
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
+            if in_line()[0]["file"] == str(place):
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
         except BlockingIOError:
-            mark(behind=heavy_holder())
-            time.sleep(0.2)
+            _stop_overdue()
+        mark(behind=heavy_holder())
+        time.sleep(0.2)
+    place.unlink(missing_ok=True)
     marker.unlink(missing_ok=True)
-    holders = lock.with_name(lock.name + ".holders")
-    holders.mkdir(parents=True, exist_ok=True)
-    mine = holders / f"{os.getpid()}.json"
-    mine.write_text(
-        json.dumps({"pid": os.getpid(), "repo": heavy.get("repo", ""),
-                    "suite": heavy.get("suite", ""), "since": int(time.time())})
-    )  # fmt: skip
-    return f, mine
+    now, limit = time.time(), heavy.get("limit")
+    row = {**me, "since": now, "turn": f"{name}-{now}", "until": limit and now + limit}
+    return f, _write("holders", str(os.getpid()), row)
 
 
 WAITS = "FACTORY_WAITS"  # the file that says a step process waits for the lock: its pid
-_held = threading.local()
 
 
 @contextlib.contextmanager
-def heavy_slot(repo: Path, suite: str, within: float | None = None) -> Iterator[None]:
+def heavy_slot(repo: Path, suite: str, within: float | None = None, **how: Any) -> Iterator[Any]:
     """Hold the machine-wide heavy lock for the block, waiting for it first; a block inside
-    another of the same thread has it already. Never start a detached job in one and wait for
-    it: the job takes the lock itself. The step's deadline does not run while it waits."""
-    if getattr(_held, "now", False):
-        yield
+    another of the same thread, or in a command of a turn, has it already. Never start a detached
+    job in one and wait for it: the job takes the lock itself. The step's deadline does not run
+    while it waits."""
+    if getattr(turn, "id", "") or inside():
+        yield None
         return
     waits = Path(os.environ[WAITS]) if os.environ.get(WAITS) else None
     with tempfile.TemporaryDirectory(prefix="factory-heavy-") as tmp:
@@ -276,16 +359,17 @@ def heavy_slot(repo: Path, suite: str, within: float | None = None) -> Iterator[
             if waits:
                 with contextlib.suppress(OSError):
                     waits.write_text(str(os.getpid()))
-            lock, mine = take_heavy(Path(tmp), {"repo": str(repo), "suite": suite}, within)
-        finally:
+            lock, mine = take_heavy(Path(tmp), {"repo": str(repo), "suite": suite, **how}, within)
+        finally:  # whatever ended the wait: a place nobody waits in would hold up the machine
+            _place("line", f"{os.getpid()}-{threading.get_ident()}").unlink(missing_ok=True)
             if waits:
                 with contextlib.suppress(OSError):
                     waits.unlink(missing_ok=True)
-        _held.now = True
+        turn.id = json.loads(mine.read_text())["turn"]
         try:
-            yield
+            yield lock, mine
         finally:
-            _held.now = False
+            turn.id = ""
             mine.unlink(missing_ok=True)
             lock.close()
 
@@ -393,7 +477,10 @@ def job_main(jobdir: Path) -> int:
     is heavy, checks the checkout is still at the code the job was started for (else the result is
     `stale` and certifies nothing), runs the command and publishes result.json by rename."""
     spec = json.loads((jobdir / "job.json").read_text())
-    lock = take_heavy(jobdir, spec["heavy"]) if spec.get("heavy") else None
+    lock = None
+    if spec.get("heavy") and not inside():
+        lock = take_heavy(jobdir, {**spec["heavy"], "limit": spec["timeout"]})
+        turn.id = json.loads(lock[1].read_text())["turn"]
     start = time.time()
     cwd = Path(spec["cwd"])
 
