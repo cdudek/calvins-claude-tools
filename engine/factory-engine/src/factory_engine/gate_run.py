@@ -42,6 +42,7 @@ from factory_engine.node_pin import missing
 from factory_engine.plancheck import setup_command
 from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
+from factory_engine.stepkit.checks import COMPILER_CRASH
 from factory_engine.stepkit.kit import Kit, milestone_of
 from factory_engine.stepkit.receipts import merged
 from factory_engine.stepkit.receipts import outcome as task_outcome
@@ -50,6 +51,8 @@ from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline; `suites[].timeout` names another
 FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
+# what a person reads when the one rerun crashed too
+CRASHED = f"the compiler itself crashed, twice on this code: {COMPILER_CRASH}"
 # the checkout lacks what the plan's setup installs: not a result of the code
 ENV_FAIL = re.compile(
     r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found"
@@ -815,7 +818,8 @@ def checkpoint(
         return None
     result = "TIMEOUT" if res["timedOut"] else "PASS" if res["rc"] == 0 else "FAIL"
     ids = dict(compare.diagnostics(text, wt)) if result == "FAIL" else {}
-    env = result == "FAIL" and env_failure(ENV_FAIL, text, wt)
+    crash = result == "FAIL" and COMPILER_CRASH in text
+    env = crash or (result == "FAIL" and env_failure(ENV_FAIL, text, wt))
     if env:  # the finished run is not kept either, or the next call would read the same failure
         shutil.rmtree(jobdir, ignore_errors=True)
     rec = {
@@ -825,6 +829,8 @@ def checkpoint(
         "errs": compare.error_lines(text, wt) if result == "FAIL" else [],
         "tail": "\n".join(text.splitlines()[-40:])[-6000:], **({"env": True} if env else {}),
     }  # fmt: skip
+    if crash:  # last, where a long stack dump cannot push it out
+        rec["tail"] += f"\n{CRASHED}"
     return g.kit.change.add(rec)
 
 
@@ -997,7 +1003,7 @@ def evaluate(g: Gate) -> GateResult:
     ok, why = rule_test_ok(g, st)
     if not ok:
         res.fail("ruletest", why)
-    code, died = g.code(g.top), False
+    code, died = g.code(g.top), ""
     # a suite that starts now would still run while a builder repairs what already failed
     suites = [] if g.docs_only or res.failed else suites_of(g)
     # what failed last runs first; the others start only when it is good on this very code
@@ -1011,6 +1017,8 @@ def evaluate(g: Gate) -> GateResult:
         verdict, note, tail = check_one(g, name, cmd, target, suite_timeout(suite))
         if verdict == "env" and retry_setup(g, name, note, code, target):
             verdict = "pending"  # the plan's setup ran again: both sides run fresh
+        elif verdict == "env" and CRASHED in tail:  # again: a person looks, no builder
+            verdict = "died"
         if verdict == "pending":
             res.pending = True
             res.lines.append(f"GATE tests PENDING {name}")
@@ -1023,8 +1031,9 @@ def evaluate(g: Gate) -> GateResult:
             res.fail("tests", f"{name}: the {note} checkout lacks what the plan's setup installs")
             res.lines += tail
         elif verdict == "died":  # `checks.ENV_SIGNATURES` parks on these words
-            died = True
-            res.fail("tests", f"{name}: {tail[0]}")
+            died = tail[-1]
+            res.fail("tests", f"{name}: {died}")
+            res.lines += tail[:-1]
         elif verdict == "inconclusive":
             n = flaky_count(g.records(), g.mid, name, resumed(g.records())) + 1
             if n > FLAKY_RERUNS:
@@ -1048,6 +1057,7 @@ def evaluate(g: Gate) -> GateResult:
             res.lines += tail
     if died:  # nothing another suite still shows changes that
         res.pending = False
+        res.lines.append(died)  # the step's log keeps the last lines only
     if res.failed:
         res.code = 1
     elif res.pending:
