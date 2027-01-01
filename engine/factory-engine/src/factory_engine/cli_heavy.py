@@ -13,6 +13,7 @@ it ships."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -63,22 +64,29 @@ def _in_turn(line: str, minutes: float, lock: Any, mine: Path) -> int:
     """Run `line` with the lock in its first shell: what that one starts does not inherit it, so a
     server left behind on purpose does not keep the turn."""
     fd, row = lock.fileno(), json.loads(mine.read_text())
+    asked: list[int] = []  # the command has a group of its own, which ends with this process
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:  # `nohup` stays what it is
+            signal.signal(sig, lambda n, _: asked.append(n))
     p = subprocess.Popen(
         ["bash", "-c", f'bash -c "$1" {fd}>&-; exit $?', "heavy", line],
         env={**os.environ, TURN: turn.id}, pass_fds=(fd,), start_new_session=True,
     )  # fmt: skip
-    try:
-        me = [row["pid"], row["started"]]
-        gate_run._write("holders", mine.stem, {
-            **row, "pid": p.pid, "started": repos.process_start(p.pid), "wrapper": me})  # fmt: skip
-        return p.wait(timeout=minutes * 60)
-    except subprocess.TimeoutExpired:
-        print(f"HEAVY LIMIT: stopped after {minutes:g} minutes. Split the command or ask for more: "
-              "factory heavy --turn MINUTES", file=sys.stderr)  # fmt: skip
-        return LIMIT
-    finally:
-        if p.returncode is None:  # its time is over, or this process was asked to end
-            gate_run.stop_group(p.pid)
+    end = time.monotonic() + minutes * 60
+    row |= {"wrapper": [row["pid"], row["started"]], "pid": p.pid}
+    with contextlib.suppress(OSError):  # a full disk: the limit below holds without the note
+        gate_run._write("holders", mine.stem, {**row, "started": repos.process_start(p.pid)})
+    while p.returncode is None and not asked and time.monotonic() < end:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            p.wait(timeout=0.2)
+    if p.returncode is not None:
+        return p.returncode
+    gate_run.stop_group(p.pid)
+    if asked:
+        return 128 + asked[0]
+    print(f"HEAVY LIMIT: stopped after {minutes:g} minutes. Split the command or ask for more: "
+          "factory heavy --turn MINUTES", file=sys.stderr)  # fmt: skip
+    return LIMIT
 
 
 def run(args: argparse.Namespace) -> int:
@@ -94,8 +102,6 @@ def run(args: argparse.Namespace) -> int:
     except OSError as e:
         print(f"note: run without the machine's lock ({e})", file=sys.stderr)
         return subprocess.run(["bash", "-c", line]).returncode
-    for sig in (signal.SIGTERM, signal.SIGHUP):  # the command's group ends with this process
-        signal.signal(sig, lambda n, _: sys.exit(128 + n))
     how = {"single": not os.environ.get(gate_run.WAITS), "limit": args.turn * 60}  # a run's builder
     try:
         with heavy_slot(Path.cwd(), line[:80], within=args.wait, **how) as held:
