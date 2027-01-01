@@ -315,6 +315,24 @@ def test_the_next_one_stops_it_once_its_turn_is_over(tmp_path: Path) -> None:
     assert not there(pids(tmp_path)[0]) and (tmp_path / "log").read_text() == "second\n"
 
 
+def test_a_wrapper_killed_before_its_command_is_noted_leaves_none_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without that note nobody could ever stop the command."""
+    (ps := tmp_path / "bin" / "ps").parent.mkdir()
+    # once the wrapper has the turn, it asks `ps` only for the note: there it stands still
+    ps.write_text('#!/bin/sh\nls "$FACTORY_HEAVY_LOCK".holders/*.json >/dev/null 2>&1 ||'
+                  ' exec /bin/ps "$@"\ntouch asked\nexec sleep 9\n')  # fmt: skip
+    ps.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ps.parent}{os.pathsep}{os.environ['PATH']}")
+    first = heavy("echo $$ >> pids; sleep 9")
+    until((tmp_path / "asked").exists)
+    first.kill()
+    first.wait()
+    until(lambda: not gate_run.lock_held(gate_run.heavy_lock()), 5)
+    assert not pids(tmp_path)
+
+
 @pytest.mark.parametrize("by", [-1, 1])
 def test_a_start_time_a_second_off_keeps_no_command_alive(
     monkeypatch: pytest.MonkeyPatch, by: int
