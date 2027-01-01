@@ -13,7 +13,8 @@ metadata:
 Edit a draft for its reader and purpose, find the patterns that make text read as
 machine-written, get a second pass from a different model family, and check again.
 Works on READMEs, landing pages, emails and scripts. Ported from SlopMonster (MIT);
-see [references/sources.md](references/sources.md).
+see [references/sources.md](references/sources.md). Interface text (labels, buttons, dialogs,
+errors) is written and judged by `cct:ux-copy-write`: run that one first.
 
 A 5/5 score means no scored pattern matched. It does not mean the copy is clear or true.
 

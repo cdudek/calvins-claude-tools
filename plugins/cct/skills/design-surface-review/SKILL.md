@@ -61,7 +61,13 @@ Check the plan for any of these anti-patterns:
 5. Generic hero copy
 6. Cookie-cutter section rhythm
 
-### 5. Score (0-10)
+### 5. Words
+
+Always, also when the plan has hardly any text: run "The Words pass" in the shared
+`references/writing.md`, two levels up from this skill's base directory, over every text the plan or
+the screen names. Judge, do not rewrite the plan. A screen planned without its texts is a finding.
+
+### 6. Score (0-10)
 
 | Score | Meaning |
 |-------|---------|
@@ -71,7 +77,7 @@ Check the plan for any of these anti-patterns:
 | 3-4 | Significant redesign needed — multiple hard rule violations |
 | 0-2 | Start over — the approach is fundamentally flawed |
 
-### 6. Output
+### 7. Output
 
 ```
 DESIGN PLAN REVIEW: [score]/10
@@ -79,9 +85,11 @@ DESIGN PLAN REVIEW: [score]/10
 HARD REJECTIONS: [list or "none"]
 LITMUS SCORECARD: [7 YES/NO answers]
 AI SLOP FLAGS: [list or "clean"]
+WORDS: ran, [n] texts, [k] findings
 
 FINDINGS:
 - [severity] [finding] → [specific suggestion]
+- [severity] "[old words]" → "[new words]" ([rule, e.g. UW3])
 
 VERDICT: [one sentence — proceed / revise / redesign]
 ```

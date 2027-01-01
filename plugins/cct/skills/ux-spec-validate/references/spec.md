@@ -16,7 +16,7 @@ The output is the owner-readable gate summary.
 - `<spec>/prototype/index.md`.
 - `<spec>/conformance.md`.
 - Prototype screenshots under `<spec>/prototype/`.
-- the shared `laws-of-ux.md` and `lenses.md`.
+- the shared `laws-of-ux.md`, `lenses.md` and `writing.md`.
 - `usability-heuristics.md` from `cct:ux-assessment-run` (its `references/`).
 
 ## When It Runs: Twice, Loop First
@@ -68,7 +68,9 @@ The output is the owner-readable gate summary.
    returns the coverage table with all thirty rows and the B rows filled. Cognitive load is
    L5.
 6. Reviewer 3 critiques the screen specs (loop pass) or the prototype screenshots (gate pass)
-   against audience scenes and job stories.
+   against audience scenes and job stories. The Words pass of the shared `writing.md` always
+   covers every string of the spec: take it from the Words section of `<spec>/conformance.md` when its
+   `Words: ran, ...` line is there and no string changed since, otherwise reviewer 3 runs it.
 7. Merge the reviews after all finish.
 8. Apply the definition of ready.
 9. Collect open questions.
@@ -89,6 +91,7 @@ The output is the owner-readable gate summary.
 | Asks | Every ask maps to a job story, a screen, and a fact or out-of-scope line (sdlc mode; `pending` passes in the draft pass and is listed) or an Ask Map line (standalone mode). |
 | Findings | No open severity 3 or 4 finding remains. |
 | Laws of UX | The coverage table has all thirty rows and the B rows filled; no row is blank. |
+| Words | The Words pass covers every string; its `Words: ran, ...` line is the evidence. |
 | Concerns | Every conformance concern is resolved or listed for the owner. |
 | Questions | Every open question has a recommended answer. |
 | Prototype | Gate pass only: every required image has been opened and has a checked visual row and convention verdicts; `visual-check.py` passed. Recorded skips are n/a, never compliant. Remaining faults are in `known-image-faults.md`. The loop pass writes `not yet: prototype follows`. |

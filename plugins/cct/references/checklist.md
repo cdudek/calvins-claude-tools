@@ -68,7 +68,7 @@ point written for websites is adapted to the platform, never skipped silently. T
 ## Content and microcopy
 
 1. Descriptive headings, not generic ones.
-2. Buttons name their action, never "Submit" or "Click here".
+2. Every text holds up in the Words pass (`writing.md`).
 3. Scannable text: short paragraphs, lists, headings.
 4. No typos or grammar errors.
 5. One tone across the product.
