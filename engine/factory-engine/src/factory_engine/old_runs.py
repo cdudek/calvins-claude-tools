@@ -18,7 +18,7 @@ from factory_engine.schema import DONE
 from factory_engine.store import StoreError
 
 # since which engine a record is written the new way -> the reader or repair older ones need
-# 2.25.57 is the first engine for real builds with all of the plan of 2026-12-28 in it. Raise it
+# 2.25.61 is the first engine for real builds with all of the plan of 2026-12-28 in it. Raise it
 # when main gets a later version before that plan does: such an engine writes the old forms too.
 READERS = (
     ("2.12.0", "open questions get the offer of a fix round"),
@@ -28,11 +28,11 @@ READERS = (
     ("2.25.19", "a fix round without a start is known by its file grant"),
     ("2.25.22", "findings closed before their review are opened again"),
     ("2.25.25", "passes that do not say whether they were carried over"),
-    ("2.25.57", "a requirement's state is worked out from its rows"),
-    ("2.25.57", "issues without the engine's hidden mark"),
-    ("2.25.57", "fix rounds and charges that name no visit"),
-    ("2.25.57", "agent visits without a row in the ledger"),
-    ("2.25.57", "stops that do not say what they wait for"),
+    ("2.25.61", "a requirement's state is worked out from its rows"),
+    ("2.25.61", "issues without the engine's hidden mark"),
+    ("2.25.61", "fix rounds and charges that name no visit"),
+    ("2.25.61", "agent visits without a row in the ledger"),
+    ("2.25.61", "stops that do not say what they wait for"),
     ("2.25.51", "a failed check's answer without the engine's own mark"),
 )
 
