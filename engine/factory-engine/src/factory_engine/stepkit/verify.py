@@ -709,6 +709,37 @@ def known_red_of(kit: Kit, change: dict[str, Any]) -> list[dict[str, str]]:
     return checks.known_red(kit.cwd, readiness.plan_block(kit, change))
 
 
+def project_checks(ins: dict[str, Any], kit: Kit, candidate: str) -> checks.Outcome:
+    """The project's checks on `candidate`, run by code and not by the model."""
+    change = ins.get("change") or {}
+    known, setup = known_red_of(kit, change), str(ins.get("setup") or "")
+    if docs_only(ins, kit):
+        return checks.Outcome(transcript="docs only: ci-paths.json selects no job")
+    return docs_since_proven(kit, candidate, setup, known) or checks.run_checks(
+        kit, candidate, str(change.get("approved") or ""), setup, known
+    )
+
+
+def early_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """The same checks before any suite. Only what is surely the code's fault is `red`: when the
+    machine or a time limit had a part in it, `verify` decides. A pass is recorded nowhere."""
+    gate = project_checks(inputs(doc), kit, head_rev(kit))
+    machine = gate.env or any(
+        rc < 0 or rc > 123 or "command not found" in text or checks.environment(text)
+        or checks.TIMEOUT_LIKE.search(text) for _, rc, text in gate.failed
+    )  # fmt: skip
+    red = "" if gate.ok or machine else f"{told.CHECKS_FAILED} {gate.tails()}"
+    return {"output": {"red": red}, "log": "an early look at the project's checks"}
+
+
+def early_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    if not doc.get("iteration"):  # a resume: look again, as `verify` does
+        return {}
+    if red := (doc.get("output") or {}).get("red"):  # no output: the look itself broke off
+        return {"outcome": "bug", "log": red}
+    return {"outcome": "clear", "log": "not red, which proves nothing: verify runs them again"}
+
+
 def own_words(row: Any, ins: dict[str, Any]) -> Any:
     """A row of the agent's report without what is the engine's to say: where it was seen. A report
     the engine wrote itself (no agent, so no request: `carried_report`) keeps it."""
@@ -732,21 +763,7 @@ def _evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     rep = doc.get("output")
     gone = kit.change.withheld_checks()  # the owner shipped without these hidden checks
     exp, rep = withhold(exp, rep, gone)
-    change_info = ins.get("change") or {}
-    skipped = docs_only(ins, kit)
-    known = known_red_of(kit, change_info)
-    gate = (
-        checks.Outcome(transcript="docs only: ci-paths.json selects no job")
-        if skipped
-        else docs_since_proven(kit, exp["candidate"], str(ins.get("setup") or ""), known)
-        or checks.run_checks(  # code, not the model, runs the project's checks
-            kit,
-            exp["candidate"],
-            str(change_info.get("approved") or ""),
-            str(ins.get("setup") or ""),
-            known,
-        )
-    )
+    gate = project_checks(ins, kit, exp["candidate"])
     if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it
         return {
             "outcome": "unverified",

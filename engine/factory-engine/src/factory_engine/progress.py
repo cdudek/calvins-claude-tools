@@ -22,7 +22,7 @@ DONE_MARK, RUN_MARK, PARK_MARK, STOP_MARK, WAIT_MARK = "✓", "▶", "⏸", "✗
 
 STEP_WORDS: Final = {
     "build": "building", "verify": "verifying", "ux": "reviewing the UX",
-    "gate": "running the gate",
+    "gate": "running the gate", "checks": "running the project's checks",
     "suites": "running the test suites", "integrate": "merging into the run",
     "refresh": "catching up with the base", "risk": "sizing the risk", "ship": "shipping",
     "harden": "testing the tests", "hidden-tests": "running the hidden tests",

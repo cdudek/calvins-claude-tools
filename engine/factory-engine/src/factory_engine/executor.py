@@ -576,7 +576,9 @@ class Executor:
                 r.inflight = None
                 # a poll is the same visit; a step that waits for a job (the PR's CI) is not stuck
                 if not (outcome in ("pending", "waiting") and v.pending):
-                    self._stall(r, sid)
+                    # a look that found nothing says nothing: it is no repeat either
+                    if (step.uses, outcome) != ("project-checks", "clear"):
+                        self._stall(r, sid)
                     self._repeat(r, sid, outcome, sd, v.log)
 
         return self._finish(

@@ -145,7 +145,7 @@ def test_the_milestone_gates_a_ui_milestone_on_the_visual_check_before_it_ships(
     assert steps["ux"].next["passed"] == "visual"
     assert steps["visual"].next == {"clean": "ship", "visual": "fix-visual", "invalid": "ship"}
     fix = steps["fix-visual"]
-    assert fix.max_visits == 3 and fix.on_exhausted == "park" and fix.next["done"] == "suites"
+    assert fix.max_visits == 3 and fix.on_exhausted == "park" and fix.next["done"] == "checks"
 
 
 def test_the_visual_step_is_clean_for_a_repo_that_declares_nothing(tmp_path: Path) -> None:

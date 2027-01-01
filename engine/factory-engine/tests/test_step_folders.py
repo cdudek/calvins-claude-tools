@@ -22,6 +22,7 @@ REQUIRED = {
     "ux-verifier", "ship-policy", "integrate", "refresh-from-tip", "delta-apply", "hardener",
     "standards-review", "run-scorer", "final-verify", "release-pr", "preflight",
     "architecture-check", "architecture-script", "architecture-fix", "plan",
+    "project-checks",
 }  # fmt: skip
 
 
