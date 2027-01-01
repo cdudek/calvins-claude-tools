@@ -110,13 +110,16 @@ def update(kit: Kit, ship: dict[str, Any], slug: str, plan: str) -> tuple[bool, 
 # ---- integrate ----
 
 
-def integrate(kit: Kit, ms: str, ship: dict[str, Any], slug: str) -> tuple[str, str]:
-    """Advance the local integration ref from the recorded target to the milestone head: only if
-    the ref still holds the target. Returns (merged|moved|refused, log)."""
+def integrate(kit: Kit, ms: str, ship: dict[str, Any], slug: str, new: str) -> tuple[str, str]:
+    """Advance the local integration ref from the recorded target to `new`, the milestone head
+    whose receipts were checked: only if HEAD is still `new` and the ref still holds
+    the target. Returns (merged|moved|refused, log)."""
     if not ship.get("integration"):
         return "refused", "the plan has no integration branch: a milestone's PR goes into base"
     ref = local_ref(slug)
-    old, new = recorded_target(kit.cwd, ms), _rev(kit, "HEAD")
+    if (now := _rev(kit, "HEAD")) != new:
+        return "moved", f"HEAD moved from the checked {new} to {now}: nothing is merged"
+    old = recorded_target(kit.cwd, ms)
     if not old or not new or not _is_ancestor(kit, old, new):
         return "refused", f"HEAD does not descend from the recorded target {old}: run `target`"
     cur = _rev(kit, ref)

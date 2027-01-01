@@ -1471,9 +1471,10 @@ class Tasks:
                 return self.refuse(task, res.text)
             changed = _changed(wt, str(base), "HEAD")  # a dropped rewrite is no longer in it
             cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed, self.planned_files())
+        checked = _out(wt, "rev-parse", "HEAD") or ""  # the tests may wait long for their turn
         if refused := self.hand_back(task, wt, cmds, str(base), changed):
             return refused
-        return self.merge(task, wt, st)
+        return self.merge(task, wt, st, checked)
 
     def grant_test_edit(self, task: str, wt: Path, base: str) -> Out | None:
         """The builder's test edit request (finish and finish_session alike): recorded as the
@@ -1690,11 +1691,13 @@ class Tasks:
         return None
 
     def merge(
-        self, task: str, wt: Path, st: dict[str, Any], settles: list[str] | None = None
+        self, task: str, wt: Path, st: dict[str, Any], built: str, settles: list[str] | None = None
     ) -> Out:
-        """Merge the worktree head as `task`'s own `factory-merge`. `settles` (the session's
-        tasks) are all accepted by that one merge."""
-        built = _out(wt, "rev-parse", "HEAD") or ""
+        """Merge `built`, the worktree head that was checked, as `task`'s own `factory-merge`.
+        `settles` (the session's tasks) are all accepted by that one merge."""
+        if (now := _out(wt, "rev-parse", "HEAD")) != built:
+            why = f"{task}: a commit came after the checks ({built[:7]} is now {(now or '')[:7]})"
+            return Out(False, f"{why}: nothing is merged, hand it back again", "refused")
         with self.lock:
             for _ in range(2):  # the app may rewrite its dirt between the restore and the merge
                 restore_recorded_dirt(self.repo, wt)  # a dev server's rewrite is not the builder's
@@ -1843,9 +1846,10 @@ class Tasks:
                 "would merge with the finished tasks: take it back in a commit of its own",
             )
         cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed, self.planned_files())
+        checked = _out(wt, "rev-parse", "HEAD") or ""
         if refused := self.hand_back(SESSION, wt, cmds):
             return refused
-        merged = self.merge(SESSION, wt, st, built)
+        merged = self.merge(SESSION, wt, st, checked, built)
         if not merged.ok:
             return merged
         for t in idle:
