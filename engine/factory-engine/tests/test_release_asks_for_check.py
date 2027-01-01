@@ -30,6 +30,16 @@ def rep(**more: Any) -> dict[str, Any]:
     return {"testedRevision": SHA, "requirements": rows, "scenarios": [], **more}
 
 
+def unseen(repo: Path, rep: Any, *waived: str) -> tuple[list[str], list[str]]:
+    """What the release would have looked at once more at HEAD, with every pass in the ledger."""
+    k, ids = kit_of(repo, holdout="d1"), ["req-1", "req-2", "req-3"]
+    code = str(k.change.code_sha("HEAD", repo))
+    for i in ids:
+        k.change.add({"t": "verify", "M": "M1", "req": i, "codeSha": code, "digest": "d1",
+                      "result": "PASS"})  # fmt: skip
+    return publish.unseen(k, {"requirements": ids}, rep, code, waived, ())
+
+
 def ship(leg: FakeChange, sh: Gh, **ins: Any) -> dict[str, Any]:
     doc = release_doc(**{"verified": rep(), "verifyVisits": 5, **ins})
     return publish.release_pr_run(doc, kit(leg, sh))["output"]
@@ -103,9 +113,9 @@ def test_a_proof_kept_over_a_product_change_is_named_whatever_engine_kept_it(rep
     code = {"id": "req-3", "result": "PASS", "command": verify.CHECK_RUN}
     old = {"testedRevision": now, "evaluated": True, "requirements": [kept, seen, code],
            "scenarios": [{"id": "s1", "result": "PASS", "passedAt": was}]}  # fmt: skip
-    assert verify.unshown(kit_of(repo), old, "HEAD") == (["req-1"], ["s1"])
-    assert verify.unshown(kit_of(repo), old, "HEAD", {"req-1"}) == ([], ["s1"])
-    assert verify.unshown(kit_of(repo), None, "HEAD") == ([], [])
+    assert unseen(repo, old) == (["req-1"], ["s1"])
+    assert unseen(repo, old, "req-1") == ([], ["s1"])
+    assert unseen(repo, None) == ([], [])
 
 
 def test_a_report_this_engine_judged_is_never_asked_for_again(tmp_path: Path) -> None:
@@ -118,9 +128,9 @@ def test_a_report_this_engine_judged_is_never_asked_for_again(tmp_path: Path) ->
     assert half["outcome"] == "unverified" and half["output"]["evaluated"] is False
     commit(k.cwd, {"changes/x/delta.md": "folded\n", "README.md": "words\n"})  # what a release adds
     for res in (good, half):  # a refused report is the release's "Not verified", not a carried pass
-        assert verify.unshown(kit_of(k.cwd), res["output"], "HEAD") == ([], [])
+        assert unseen(k.cwd, res["output"]) == ([], [])
     commit(k.cwd, {"src/app.py": "new\n"})
-    left = verify.unshown(kit_of(k.cwd), good["output"], "HEAD")
+    left = unseen(k.cwd, good["output"])
     assert left == (["req-1", "req-2"], ["s1", "s2"])
 
 

@@ -14,6 +14,8 @@ import re
 from collections.abc import Collection
 from typing import Any
 
+from factory_engine.stepkit import standing
+
 Records = list[dict[str, Any]]
 SETTLED = ("accepted", "nochange", "dropped")
 KEPT = ("accepted", "nochange")
@@ -63,13 +65,7 @@ def outcome(recs: Records, ms: str, task: str) -> str | None:
 def merged(recs: Records, ms: str) -> bool:
     """The milestone's merge into the integration tip stands: a recovery that reopened one of its
     tasks (`reopen`) withdraws the merge until the milestone integrates again."""
-    ok = False
-    for r in recs:
-        if r.get("M") == ms and r.get("t") == "reopen":
-            ok = False
-        elif r.get("M") == ms and r.get("t") == "merged":
-            ok = True
-    return ok
+    return standing.milestone(recs, ms).state == standing.MERGED
 
 
 def reopened(recs: Records, milestones: list[dict[str, Any]]) -> list[str]:
@@ -277,7 +273,8 @@ def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:
 
 def has_pass(recs: Records, ms: str, req: str) -> bool:
     """Is there PASS evidence for `req` in milestone `ms`: its latest builder evidence row says
-    PASS, or a verifier PASS exists. INCONCLUSIVE and FAIL never count."""
+    PASS, or a verifier PASS exists, also one a later look refuted (whether it holds now is
+    `standing`'s to say). INCONCLUSIVE and FAIL never count."""
     if any(r.get("t") == "verify" and r.get("req") == req and r.get("result") == "PASS"
            and r.get("M") == ms for r in recs):  # fmt: skip
         return True
@@ -298,7 +295,7 @@ def nothing_built(recs: Records, m: dict[str, Any]) -> list[str]:
             outcome(recs, ms, t["id"]) for t in m.get("tasks", []) if req in t.get("covers", [])
         ]
         kept = [o for o in kept if o in KEPT]
-        if kept and set(kept) == {"nochange"} and not has_pass(recs, ms, req):
+        if kept and set(kept) == {"nochange"} and not standing.already_holds(recs, ms, req).proven:
             out.append(req)
     return out
 
@@ -351,9 +348,9 @@ def verify_runs(ins: dict[str, Any]) -> bool:
     return ins.get("cadence") != "lean" or bool((ins.get("run") or {}).get("verify", True))
 
 
-def verified(recs: Records, req: str, code: str, holdout: str | None) -> bool:
-    r = latest(recs, "verify", req=req, codeSha=code)
-    return bool(r) and r is not None and r.get("result") == "PASS" and r.get("digest") == holdout
+def proven(recs: Records, req: str, code: str, holdout: str | None) -> bool:
+    """The gate's question: does the ledger hold a verifier's pass for this very code?"""
+    return standing.requirement(standing.Candidate(recs, code, holdout), req).recorded
 
 
 def milestone_missing(
@@ -368,7 +365,7 @@ def milestone_missing(
     if not latest(recs, "gate", M=ms, codeSha=code):
         missing.append(f"gate: no gate receipt for {ms} at code {code}")
     # lean cadence: a milestone without an agent verifier is proved at the release's final verify
-    gaps = [r for r in kept_requirements(recs, m) if not verified(recs, r, code, holdout)]
+    gaps = [r for r in kept_requirements(recs, m) if not proven(recs, r, code, holdout)]
     if verify and gaps:
         missing.append(f"verify: no verifier PASS at code {code} for {', '.join(gaps)}")
     if empty := nothing_built(recs, m):
@@ -398,7 +395,10 @@ def release_missing(
             missing.append(
                 f"integrity: {m['id']} is not built" + (" and merged" if integration else "")
             )
-        if empty := nothing_built(recs, m):
+        # a pass that was refuted later ships like any other unproven one: the PR names it
+        empty = [r for r in nothing_built(recs, m)
+                 if r not in unproven or not has_pass(recs, m["id"], r)]  # fmt: skip
+        if empty:
             missing.append(f"proof: {m['id']} built nothing for {', '.join(empty)}: {NO_PROOF}")
     last = milestones[-1]["id"] if milestones else None
     if (
@@ -414,7 +414,7 @@ def release_missing(
         r for m in milestones for r in m.get("covers", []) if r not in kept_requirements(recs, m)
     }
     excused |= set(unproven)
-    gaps = [r for r in requirements if r not in excused and not verified(recs, r, code, holdout)]
+    gaps = [r for r in requirements if r not in excused and not proven(recs, r, code, holdout)]
     if gaps:
         missing.append(f"verify: no verifier PASS at the release candidate for {', '.join(gaps)}")
     if open_ := owner_open(

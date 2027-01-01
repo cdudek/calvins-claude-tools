@@ -126,7 +126,7 @@ def test_the_light_final_check_carries_what_the_builders_proved_and_runs_no_agen
     marks = [r["label"] for r in leg.recs if r.get("t") == "verify" and r["req"] != "*report*"]
     assert marks == ["builder", "builder"]
     # the receipts integrate, delta and release-pr read: a builder-labelled PASS is a PASS
-    assert all(receipts.verified(leg.recs, r, "c0de", None) for r in ("req-1", "req-2"))
+    assert all(receipts.proven(leg.recs, r, "c0de", None) for r in ("req-1", "req-2"))
 
 
 @pytest.mark.parametrize("first", [False, True])
@@ -505,7 +505,7 @@ def walk_change(tmp: Path, holdout: str | None) -> tuple[RunRecord, list[str]]:
     assert stage["tier"] == "normal"
     scored = {"outcome": "tiered", "output": stage}
     script: dict[str, list[Any]] = {
-        "preflight": ["passed"], "risk": [scored, scored], "suites": ["passed"] * 2,
+        "preflight": ["passed"], "risk": [scored, scored], "checks": ["clear"] * 2, "suites": ["passed"] * 2,
         "gate": ["passed"] * 2, "ship": ["integrate"] * 2, "integrate": ["merged"],
         "architecture-check": [{"outcome": "current",
                                 "output": {"stale": [], "missing": [], "report": "r"}}],

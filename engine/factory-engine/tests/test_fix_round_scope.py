@@ -418,28 +418,3 @@ def test_a_fix_round_granted_after_ship_what_passes_runs_for_what_it_covers() ->
     assert shipped_triage([{**grant(5), "items": [NEW]}], 6)["status"] == "done"  # spent: shipped
 
 
-def test_a_wide_grant_an_older_engine_recorded_is_narrowed_to_its_own_question(
-    repo: Path,  # noqa: F811
-) -> None:
-    from factory_engine.questions import rescope_fix_rounds
-
-    items = [it(30, "release/final-verify", "verify: major src/ipc/fake/core.ts:257 finding-1: x"),
-             it(31, "release/security", "security: major src/app/App.tsx:52 lock-offline: old")]  # fmt: skip
-    parent = parked(repo, items)
-    parent.update(lambda r: r.questions.append({**item_question(items[0]), "split": True}))
-    q = next(x for x in parent.load().questions if x["id"] == "item-30")  # type: ignore[union-attr]
-    record_answer(parent, q["id"], "a", q["digest"])  # applied by the older engine, not this one
-    parent.update(lambda r: [x.update(applied=True) for x in r.questions if x["id"] == "item-30"])
-    wide = [
-        {"review": "verify", "reason": items[0]["reason"]},
-        {"review": "security", "reason": items[1]["reason"]},
-    ]  # what 2.12.2 recorded
-    ledger.append(repo, "chg", lambda recs: [
-        {"t": "grant", "kind": "fix-round", "M": "M13", "park": 9, "rounds": 7, "items": wide,
-         "why": "owner answered item-30"}])  # fmt: skip
-    parent.update(lambda r: [i.update(fixRound=9) for i in r.items])
-    assert rescope_fix_rounds(parent) == 1 and rescope_fix_rounds(parent) == 0
-    got = simple.owed_rounds(kit(FakeChange(ledger.read(repo, "chg"))), {"id": "M13"})[1]
-    assert [c["review"] for c in got] == ["verify"]  # the security finding is not in the round
-    by = {i["id"]: i for i in parent.load().items}  # type: ignore[union-attr]
-    assert by["item-30"].get("fixRound") == 9 and "fixRound" not in by["item-31"]

@@ -17,11 +17,12 @@ import re
 import shutil
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from functools import cache
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_bootstrap, ci_paths, integrate, light, naming, release_type
+from factory_engine import ci_bootstrap, ci_paths, integrate, ledger, light, naming, release_type
 from factory_engine.basetip import change_doc, ship_branch
 from factory_engine.config import TIERS
 from factory_engine.plancheck import _delta_entries
@@ -31,7 +32,9 @@ from factory_engine.stepkit import (
     baseline,
     proof,
     receipts,
+    report,
     shots,
+    standing,
     statechart,
     uimeasure,
     uireplay,
@@ -265,7 +268,7 @@ def withheld_line(
 
 def proof_lines(
     recs: list[dict[str, Any]], reqs: list[str], code: str,
-    hidden: list[dict[str, Any]] | None = None,
+    hidden: list[dict[str, Any]] | None = None, unproven: Collection[str] = (),
 ) -> list[str]:  # fmt: skip
     """One line per requirement (the builder's evidence, then the final check's row), one per
     hidden check (its id and verdict, never its contents; they come from the verifier's private
@@ -281,10 +284,11 @@ def proof_lines(
     }  # fmt: skip
     out = []
     for req in reqs:
-        b, f = built.get(req), final.get(req)
+        b, f = built.get(req), final.get(req) if req not in unproven else None
         have = f"`{b.get('command')}` {b.get('result')}" if b else "none"
         label = str(f.get("label") or "") if f else ""
-        row = "none" if not f else f"{f.get('result')}" + (f" ({label})" if label else "")
+        none = "unproven" if req in unproven else "none"  # not what an earlier check said
+        row = none if not f else f"{f.get('result')}" + (f" ({label})" if label else "")
         saw = f" saw `{str(f['observed'])[:120]}`" if f and f.get("observed") else ""
         out.append(f"- **{req}:** builder {have}; final check {row}{saw}")
     out += [f"- **hidden test {i}:** {r.get('result')}" for i, r in sorted(kind["hidden"].items())]
@@ -455,6 +459,7 @@ def publish_gallery(
     if not files:
         shutil.rmtree(sheets, ignore_errors=True)
         return []
+    sha = ""
     branch, tmp = f"factory/evidence/{slug}", Path(tempfile.mkdtemp()) / "w"
     tmp_ref = f"refs/factory/evidence-tmp/{slug}"  # FETCH_HEAD is per worktree: use a named ref
 
@@ -481,8 +486,9 @@ def publish_gallery(
                 msg = f"chore(factory): evidence for {slug} at {code[:12]}"
                 rc, out = git(*ident, "commit", "-q", "-m", msg)
         if rc == 0:
-            rc, out = git("push", "origin", branch)
-        sha = git("rev-parse", "HEAD")[1].strip() if rc == 0 else ""
+            sha = git("rev-parse", "HEAD")[1].strip()
+            rc, out = kit.outward("push", branch, sha, do=lambda: git("push", "origin", branch))
+        sha = sha if rc == 0 else ""
     finally:
         git("worktree", "remove", "--force", str(tmp), cwd=kit.cwd)
         shutil.rmtree(tmp.parent, ignore_errors=True)
@@ -747,6 +753,7 @@ def release_body(
             list(ins.get("requirements") or []),
             code,
             [r for r in kit.change.hidden_results() if str(r.get("check")) not in withheld],
+            {str(u.get("id")) for u in ins.get("unproven") or []},
         )
         + videos
         + [f"- **Hidden checks:** {n}" for n in [ins.get("holdoutNote")] if n]
@@ -812,11 +819,42 @@ def _shipped_anyway(parent: Any, gone: list[str]) -> bool:
     )  # fmt: skip
 
 
+def unseen(
+    kit: Kit, ins: dict[str, Any], rep: Any, code: str, waived: Collection[str],
+    withheld: Collection[str],
+) -> tuple[list[str], list[str]]:  # fmt: skip
+    """(requirements, hidden checks) whose pass is on record for this candidate and that nobody saw
+    pass on it: they are looked at once more."""
+    c = standing.Candidate(
+        kit.change.records(), code, kit.change.holdout_digest(), rep,
+        cache(lambda rev: kit.change.code_sha(rev, kit.cwd)),
+        cache(lambda rev: verify._diff(kit, "--name-only", rev, "HEAD")), waived,
+    )  # fmt: skip
+    accepted = {str(u.get("id")) for u in ins.get("unproven") or []}  # the PR names these
+    asked = [r for r in ins.get("requirements") or [] if r not in accepted]
+    now = {r: standing.requirement(c, r) for r in asked}
+    # a pass of the report nobody saw here, also where the ledger's row is about something else
+    blind = {r["id"] for r in report.normalized((c.report() or {}).get("requirements"))
+             if r.get("result") == "PASS" and r.get("id") not in waived
+             and not standing.shown(c, r).proven}  # fmt: skip
+    reqs = [r for r, s in now.items() if r in blind or (s.recorded and not s.proven)]
+    rows = verify.worst(rep.get("scenarios") or []) if c.report() else []
+    hidden = [str(s.get("id")) for s in rows
+              if isinstance(s, dict) and s.get("result") == "PASS"
+              and report._sid(s.get("id")) not in withheld
+              and not standing.shown(c, s).proven]  # fmt: skip
+    if (last := c.report()) and last.get("testedRevision") and last.get("evaluated") is not True:
+        told = {report._sid(s.get("id")) for s in rows if isinstance(s, dict)}
+        hidden += [i for i in kit.change.holdout_ids()  # an older engine's report left these out
+                   if report._sid(i) not in told | set(withheld)]  # fmt: skip
+    return reqs, list(dict.fromkeys(hidden))
+
+
 def ask_check(
     kit: Kit, ins: dict[str, Any], code: str, branch: str, base: str
 ) -> tuple[dict[str, Any] | None, str]:
     """(the step's result, "") that asks for the final check of this candidate again, when its last
-    report holds passes nobody saw here (`verify.unshown`: carried by an older engine). (None, "")
+    report holds passes nobody saw here (`unseen`: carried by an older engine). (None, "")
     when there is none. Asked once per candidate: passes a check that ran since left unseen stop
     the release, or, with a check that stayed unverified, are (None, why): the owner's to accept."""
     waived, withheld = receipts.waived(kit.change.records()), kit.change.withheld_checks()
@@ -825,7 +863,7 @@ def ask_check(
     ran = asked and (ins.get(visits) is None or asked.get("visits") != ins[visits])
     if asked and ran and (not isinstance(rep, dict) or rep.get("evaluated") is False):
         return None, str(asked["why"])  # it ran and reached no verdict: still nobody saw them
-    reqs, hidden = verify.unshown(kit, rep, "HEAD", waived, withheld)
+    reqs, hidden = unseen(kit, ins, rep, code, waived, withheld)
     if not reqs and not hidden:
         return None, ""
 
@@ -975,6 +1013,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     },
                     log="integration ref differs from the verified candidate",
                 )
+        src = src_head  # the verified commit itself: the ref may move before the push
     ref = pr_base(kit, ins)
     if ref:  # a loosened gate opens the PR for the owner: no auto-merge, each one listed
         rc, diff = kit.shell.run(["git", "diff", "-U0", "--no-renames", f"{ref}...HEAD"], kit.cwd)
@@ -1012,7 +1051,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         )
 
     def push(head: str) -> tuple[int, str]:
-        return kit.shell.run(["git", "push", "origin", f"{head}:refs/heads/{branch}"], kit.cwd)
+        argv = ["git", "push", "origin", f"{head}:refs/heads/{branch}"]
+        return kit.outward("push", branch, head, do=lambda: kit.shell.run(argv, kit.cwd))
 
     rc, out = push(src)
     if rc != 0 and re.search(r"non-fast-forward|fetch first", out):
@@ -1037,6 +1077,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
     number = open_pr(kit, branch, base) or ""
+    if not number and (old := _opened(kit, branch, base, src_head)):
+        # this run opened one for this very commit: closed by a person since, it is not opened again
+        return release_merge(kit, old, branch, base, src_head, leg["slug"], only, ins)
     sample = sampled(leg["slug"], top_release(ins)) or bool(
         flagged_lines(kit.change.records())
         or ins.get("hiddenFlagged")
@@ -1052,7 +1095,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if major:  # semantic-release reads the footer of the squash commit, which is the PR body
         body += release_type.footer(delta, leg["slug"])
     if number:  # a reused PR shows this candidate's proof, never the one before a fix
-        rc, said = gh_run(kit, ["gh", "pr", "edit", number, "--body", body], kit.cwd)
+        edit = ["gh", "pr", "edit", number, "--body", body]
+        rc, said = kit.outward("edit PR", number, src_head, ledger.digest(body),
+                               do=lambda: gh_run(kit, edit, kit.cwd))  # fmt: skip
         if rc != 0:
             return result(output={"status": "refused", "why": "gh pr edit failed"}, log=said[-600:])
     if not number:
@@ -1086,38 +1131,21 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if tree_empty(kit, ref, src_head):  # the same tree as the base: an empty PR helps no one
             why = f"{branch} has no changes against {base}"
             return result(output={"status": "refused", "why": why}, log=why)
-        rc, made = gh_run(
-            kit,
-            [
-                "gh",
-                "pr",
-                "create",
-                "--base",
-                base,
-                "--head",
-                branch,
-                "--title",
-                naming.pr_title(
-                    leg["slug"],
-                    kind,
-                    major,
-                    ins,
-                    f", {only['id']}" if only and only.get("id") else "",
-                ),
-                "--body",
-                body,
-            ],
-            kit.cwd,
-        )
+        part = f", {only['id']}" if only and only.get("id") else ""
+        title = naming.pr_title(leg["slug"], kind, major, ins, part)
+        create = ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title,
+                  "--body", body]  # fmt: skip
+        rc, made = kit.outward("open PR", branch, base, src_head,
+                               do=lambda: gh_run(kit, create, kit.cwd))  # fmt: skip
         found = re.search(r"/pull/(\d+)", made)
         if not found or (rc != 0 and "already exists" not in made):  # a race: reuse that PR
             return result(
                 output={"status": "refused", "why": "gh pr create failed"}, log=made[-600:]
             )
         number = found.group(1)
-        if sample:  # best effort: a repo that cannot label still gets its PR
-            gh_run(kit, ["gh", "label", "create", SAMPLE_LABEL, "--force"], kit.cwd)
-            gh_run(kit, ["gh", "pr", "edit", number, "--add-label", SAMPLE_LABEL], kit.cwd)
+    if sample:  # best effort: a repo that cannot label still gets its PR; also one that is there
+        gh_run(kit, ["gh", "label", "create", SAMPLE_LABEL, "--force"], kit.cwd)
+        gh_run(kit, ["gh", "pr", "edit", number, "--add-label", SAMPLE_LABEL], kit.cwd)
     if number and not only:  # evidence-prune follows this PR, whatever branch it came from
         evi = proof.evidence_dir(kit.cwd, leg["slug"])
         evi.mkdir(parents=True, exist_ok=True)
@@ -1239,11 +1267,9 @@ def release_merge(
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))  # this base and this candidate's own
     if local:  # nothing on GitHub merges it: a milestone PR is merged here, a release PR never
         if ins.get("armed") and state in MERGEABLE:
-            rc, said = gh_run(
-                kit,
-                ["gh", "pr", "merge", number, "--squash", "--match-head-commit", candidate],
-                kit.cwd,
-            )
+            merge = ["gh", "pr", "merge", number, "--squash", "--match-head-commit", candidate]
+            rc, said = kit.outward("merge PR", number, candidate,
+                                   do=lambda: gh_run(kit, merge, kit.cwd))  # fmt: skip
             if rc == 0:  # now MERGED: the next read records it, and never merges a second time
                 again = {**ins, "armed": False}
                 return release_merge(kit, number, branch, base, candidate, slug, only, again)
@@ -1256,11 +1282,8 @@ def release_merge(
         # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
         # required checks are green, and only for the head verified here. An `ask` tier, or no
         # rules file, is never armed; a refused request leaves the PR to the owner.
-        rc, said = gh_run(
-            kit,
-            ["gh", "pr", "merge", number, "--squash", "--auto", "--match-head-commit", candidate],
-            kit.cwd,
-        )
+        arm = ["gh", "pr", "merge", number, "--squash", "--auto", "--match-head-commit", candidate]
+        rc, said = kit.outward("arm PR", number, candidate, do=lambda: gh_run(kit, arm, kit.cwd))
         if rc != 0:
             note = f"; auto-merge was refused, the owner merges it ({said.strip()[-200:]})"
     if state == "BLOCKED" and _running(info):  # a required check not yet reported keeps it BLOCKED
@@ -1347,12 +1370,14 @@ def run_local_ci(
         "",
         "```text", tail.replace("```", "'''"), "```",
     ])  # fmt: skip
-    gh_run(kit, ["gh", "pr", "comment", number, "--body", body], kit.cwd)  # best effort
-    if rc == 0:
+    if rc == 0:  # first of all: a stop at the comment must not cost the whole CI again
         kit.change.add(
             {"t": "local-ci", "pr": number, "headSha": candidate, "command": command,
              "result": "PASS"}
         )  # fmt: skip
+    say = ["gh", "pr", "comment", number, "--body", body]
+    kit.outward("comment PR", number, candidate, verdict, do=lambda: gh_run(kit, say, kit.cwd))
+    if rc == 0:
         return None
     return result(
         output={"status": "ci-red", "pr": number},
@@ -1508,8 +1533,16 @@ def disarm(kit: Kit, number: str) -> str:
         return f"cannot read PR {number}'s auto-merge state before pushing a vetoed candidate"
     if not info.get("autoMergeRequest"):
         return ""
-    rc, said = gh_run(kit, ["gh", "pr", "merge", number, "--disable-auto"], kit.cwd)
+    argv = ["gh", "pr", "merge", number, "--disable-auto"]
+    rc, said = kit.outward("disarm PR", number, do=lambda: gh_run(kit, argv, kit.cwd))
     return "" if rc == 0 else f"cannot disarm PR {number}'s auto-merge: {said.strip()[-200:]}"
+
+
+def _opened(kit: Kit, branch: str, base: str, head: str) -> str:
+    """The number of the PR this run opened for this commit, as the ledger has it, else ''."""
+    done = [r for r in kit.change.records() if r.get("t") == "out" and r.get("what") == "open PR"
+            and r.get("of") == [branch, base, head] and r.get("pr")]  # fmt: skip
+    return str(done[-1]["pr"]) if done else ""
 
 
 def open_pr(kit: Kit, branch: str, base: str) -> str | None:

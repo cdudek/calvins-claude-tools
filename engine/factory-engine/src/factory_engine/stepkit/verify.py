@@ -8,7 +8,6 @@ appends the `verify` records itself, so `integrate` and the receipts read the sa
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Collection, Mapping
 from functools import cache
 from pathlib import Path
@@ -22,19 +21,11 @@ from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.checks import UNCHECKED as UNCHECKED
 from factory_engine.stepkit.findings import format_finding, is_blocking, touched_line
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
+from factory_engine.stepkit.standing import CHECK_RUN as CHECK_RUN
+from factory_engine.stepkit.standing import TEST_PATH as TEST_PATH
+from factory_engine.stepkit.standing import is_doc, said_in, seen_at, unreached
 
 PREFIX = "verifier"
-
-TEST_PATH = re.compile(
-    r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$"
-)
-
-
-def is_doc(path: str) -> bool:
-    """Documentation: `docs/**`, and markdown at the root. Elsewhere it can be a part of the product
-    (a prompt, a page's copy)."""
-    page = path.lower().endswith((".md", ".mdx")) and "/" not in path
-    return page or path.startswith("docs/")
 
 
 def _diff(kit: Kit, *args: str) -> list[str] | None:
@@ -49,7 +40,6 @@ def docs_only_between(kit: Kit, old: str, new: str) -> bool:
     return names is not None and all(is_doc(p) or not checks.is_code(p) for p in names)
 
 
-CHECK_RUN = "the engine's own check run"  # the `command` of a row only a configured check proves
 MISSING_SCENARIOS = "hidden scenarios missing for this change"
 
 
@@ -120,70 +110,6 @@ def checks_prove(
         and (not c.get("when") or changed is None or checks._touches(changed, str(c["when"])))
         for r in checks.credited(c, own, slug)
     )
-
-
-def said_in(row: dict[str, Any]) -> str:
-    """What a row says it rests on. A carried row keeps the words of the look it came from."""
-    if "saw" in row:
-        return str(row["saw"])
-    return " ".join(str(row.get(k) or "") for k in ("expected", "observed", "command"))
-
-
-def unreached(changed: list[str] | None, row: dict[str, Any]) -> bool:
-    """Shown in code: the paths that `changed` since `row` was seen cannot change what it saw. Only
-    test files, documentation (`is_doc`) and what is no code (changes/, specs/, .factory/) did, and
-    the row names none of them. An import graph, a file list or a small diff does not show it, and
-    an unreadable diff (None) shows nothing."""
-    said = said_in(row)
-    return changed is not None and all(
-        (is_doc(p) or TEST_PATH.search(p)) and Path(p).name not in said
-        for p in changed
-        if checks.is_code(p)
-    )
-
-
-def seen_at(row: dict[str, Any], was: str, evaluated: bool) -> str:
-    """The revision somebody saw this row pass at, "" when nobody did. Only a report `evaluate` went
-    through says it (`passedAt`, else the revision it tested): in any other one, also of an engine
-    before 2.25.25, a PASS may have been carried itself, so it is "unknown" and looked at."""
-    if row.get("result") == "FAIL" or row.get("command") == CHECK_RUN:
-        return ""
-    if evaluated and row.get("passedAt"):
-        return str(row["passedAt"])
-    return "" if row.get("result") != "PASS" else was if evaluated else "unknown"
-
-
-def unshown(
-    kit: Kit, rep: Any, cand: str, waived: Collection[str] = (), withheld: Collection[str] = ()
-) -> tuple[list[str], list[str]]:
-    """(requirements, hidden checks) the last final report `rep` calls PASS and nobody saw pass on
-    `cand`: a report no `evaluate` of this rule went through (an older engine's), or a pass from
-    code that `cand` has changed in a way that can reach it. Without the ones the owner ships
-    without. Nothing for a report this engine refused: that check ran and stayed unverified, and
-    the release says so."""
-    if not isinstance(rep, dict) or rep.get("evaluated") is False:
-        return [], []
-    was, evaluated = str(rep.get("testedRevision") or ""), rep.get("evaluated") is True
-    code = kit.change.code_sha(cand, kit.cwd)
-    since = cache(lambda at: _diff(kit, "--name-only", at, cand))
-
-    def shown(row: dict[str, Any]) -> bool:
-        if row.get("result") != "PASS" or (evaluated and row.get("command") == CHECK_RUN):
-            return True
-        at = seen_at(row, was, evaluated)
-        if at in ("", "unknown"):
-            return False
-        same = code is not None and kit.change.code_sha(at, kit.cwd) == code
-        return same or unreached(since(at), row)
-
-    def left(rows: Any) -> list[str]:
-        return [str(r.get("id")) for r in rows if isinstance(r, dict) and not shown(r)]
-
-    rows = report.normalized(rep.get("requirements"))
-    if was and not evaluated and not rows:  # an older engine took the passes to the ledger only
-        return ["any requirement"], []
-    hidden = [i for i in left(worst(rep.get("scenarios") or [])) if report._sid(i) not in withheld]
-    return [i for i in left(rows) if i not in waived], hidden
 
 
 def looks(kit: Kit, code: str) -> dict[str, Any]:
@@ -783,6 +709,37 @@ def known_red_of(kit: Kit, change: dict[str, Any]) -> list[dict[str, str]]:
     return checks.known_red(kit.cwd, readiness.plan_block(kit, change))
 
 
+def project_checks(ins: dict[str, Any], kit: Kit, candidate: str) -> checks.Outcome:
+    """The project's checks on `candidate`, run by code and not by the model."""
+    change = ins.get("change") or {}
+    known, setup = known_red_of(kit, change), str(ins.get("setup") or "")
+    if docs_only(ins, kit):
+        return checks.Outcome(transcript="docs only: ci-paths.json selects no job")
+    return docs_since_proven(kit, candidate, setup, known) or checks.run_checks(
+        kit, candidate, str(change.get("approved") or ""), setup, known
+    )
+
+
+def early_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """The same checks before any suite. Only what is surely the code's fault is `red`: when the
+    machine or a time limit had a part in it, `verify` decides. A pass is recorded nowhere."""
+    gate = project_checks(inputs(doc), kit, head_rev(kit))
+    machine = gate.env or any(
+        rc < 0 or rc > 123 or "command not found" in text or checks.environment(text)
+        or checks.TIMEOUT_LIKE.search(text) for _, rc, text in gate.failed
+    )  # fmt: skip
+    red = "" if gate.ok or machine else f"{told.CHECKS_FAILED} {gate.tails()}"
+    return {"output": {"red": red}, "log": "an early look at the project's checks"}
+
+
+def early_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    if not doc.get("iteration"):  # a resume: look again, as `verify` does
+        return {}
+    if red := (doc.get("output") or {}).get("red"):  # no output: the look itself broke off
+        return {"outcome": "bug", "log": red}
+    return {"outcome": "clear", "log": "not red, which proves nothing: verify runs them again"}
+
+
 def own_words(row: Any, ins: dict[str, Any]) -> Any:
     """A row of the agent's report without what is the engine's to say: where it was seen. A report
     the engine wrote itself (no agent, so no request: `carried_report`) keeps it."""
@@ -806,21 +763,7 @@ def _evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     rep = doc.get("output")
     gone = kit.change.withheld_checks()  # the owner shipped without these hidden checks
     exp, rep = withhold(exp, rep, gone)
-    change_info = ins.get("change") or {}
-    skipped = docs_only(ins, kit)
-    known = known_red_of(kit, change_info)
-    gate = (
-        checks.Outcome(transcript="docs only: ci-paths.json selects no job")
-        if skipped
-        else docs_since_proven(kit, exp["candidate"], str(ins.get("setup") or ""), known)
-        or checks.run_checks(  # code, not the model, runs the project's checks
-            kit,
-            exp["candidate"],
-            str(change_info.get("approved") or ""),
-            str(ins.get("setup") or ""),
-            known,
-        )
-    )
+    gate = project_checks(ins, kit, exp["candidate"])
     if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it
         return {
             "outcome": "unverified",
@@ -981,19 +924,24 @@ def record_verify(
         {"t": "verify", "M": ms, "req": "*report*", "codeSha": code, "inputHash": "",
          "digest": digest, "result": "FAIL" if wide else "PASS", "revision": cand}
     )  # fmt: skip
-    for rec in recs:
+    kinds = ("verify", "attempt", "round", "retry")
+    was = [r for r in kit.change.records() if r.get("M") == ms and r.get("t") in kinds]
+    told_before = len(was) > len(recs) and was[-1].get("kind") == "gap" and all(
+        rec.items() <= r.items() for rec, r in zip(recs, was[-1 - len(recs) : -1], strict=True)
+    )  # the engine was stopped after this very report: it is on record and charged
+    for rec in recs if not told_before else ():
         kit.change.add(rec)
     if not rows:  # nothing exercised: unverified, never a failure to fix
         return f"{ms}: every requirement is UNVERIFIED at code {code}"
     if not failed and not wide:
         return f"{ms} {len(rows)} requirement(s) PASS at code {code}"
-    n = 1 + sum(
-        1 for r in kit.change.records()
-        if r.get("t") == "attempt" and r.get("kind") == "gap" and r.get("M") == ms
-    )  # fmt: skip
+    n = (not told_before) + sum(
+        1 for r in was if r.get("t") == "attempt" and r.get("kind") == "gap"
+    )
     names = ", ".join(failed) or "report-wide FAIL"
     what = f"{ms} fails verification: {names}"
-    kit.change.add({"t": "attempt", "kind": "gap", "M": ms, "what": what, "n": n})
+    if not told_before:
+        kit.change.add({"t": "attempt", "kind": "gap", "M": ms, "what": what, "n": n})
     return f"{what} at code {code} (gap round {n})"
 
 

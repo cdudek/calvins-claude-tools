@@ -42,6 +42,7 @@ from factory_engine.node_pin import missing
 from factory_engine.plancheck import setup_command
 from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
+from factory_engine.stepkit.checks import COMPILER_CRASH
 from factory_engine.stepkit.kit import Kit, milestone_of
 from factory_engine.stepkit.receipts import merged
 from factory_engine.stepkit.receipts import outcome as task_outcome
@@ -50,6 +51,8 @@ from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline; `suites[].timeout` names another
 FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
+# what a person reads when the one rerun crashed too
+CRASHED = f"the compiler itself crashed, twice on this code: {COMPILER_CRASH}"
 # the checkout lacks what the plan's setup installs: not a result of the code
 ENV_FAIL = re.compile(
     r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found"
@@ -58,6 +61,15 @@ ENV_FAIL = re.compile(
     r"|error while loading shared libraries",
     re.I,
 )
+
+
+# what a kept result means; another number makes every older one run again
+RESULTS = 2  # 2: a run that a signal ended is no comparison
+
+
+def by_signal(rc: int) -> bool:
+    """A signal ended the run (a shell around it says 128 and the signal's number)."""
+    return rc < 0 or 128 < rc < 160
 
 
 def suite_timeout(suite: Any) -> int:
@@ -388,6 +400,7 @@ def job_main(jobdir: Path) -> int:
     def at_sha() -> bool:
         return not spec.get("sha") or _out(cwd, "rev-parse", "HEAD") == spec["sha"]
 
+    tree = _out(cwd, "rev-parse", "HEAD^{tree}")  # what really runs, for whoever reads the result
     stale, before = not at_sha(), leftovers.untracked(cwd)
     rc, timed_out, text = (
         (None, False, "")
@@ -398,7 +411,7 @@ def job_main(jobdir: Path) -> int:
     if not stale:
         leftovers.note_generated(cwd, before)
     (jobdir / "out.txt").write_text(text)
-    res = {"rc": rc, "timedOut": timed_out, **({"stale": True} if stale else {})}
+    res = {"rc": rc, "timedOut": timed_out, "tree": tree, **({"stale": True} if stale else {})}
     (jobdir / "result.json.tmp").write_text(json.dumps(res))
     os.replace(jobdir / "result.json.tmp", jobdir / "result.json")
     if lock:
@@ -732,24 +745,56 @@ def settle(g: Gate) -> GateResult:
         wait_jobs(g.live, engine)
 
 
+def failed_last(recs: list[dict[str, Any]], name: str) -> bool:
+    """The newest result of this suite on a candidate is no pass."""
+    of = (r for r in reversed(recs) if r.get("t") == "checkpoint" and r.get("suite") == name
+          and r.get("side") == "candidate")  # fmt: skip
+    return next(of, {"result": "PASS"}).get("result") != "PASS"
+
+
+def reading(g: Gate, wt: Path) -> tuple[str, str | None, str]:
+    """(commit, code SHA, tree) of a checkout, all from one look at its HEAD."""
+    head = _out(wt, "rev-parse", "HEAD")
+    code = g.kit.change.code_sha(head, wt) if head else None
+    return head, code, _out(wt, "rev-parse", f"{head}^{{tree}}") if head else ""
+
+
+def place_of(
+    g: Gate, name: str, cmd: str, side: str, at: tuple[str, str | None, str], target: str,
+    timeout: int,
+) -> tuple[tuple[str, str, str | None, str, int], Path]:
+    """The key of a run and the folder of its job. A result counts again only for the same whole
+    tree (a suite can read any file of it), the same base and the same definition of the suite."""
+    # another limit is another run: a TIMEOUT under the old one says nothing under the new one
+    limit = [timeout] if timeout != TEST_TIMEOUT else []
+    (_, code, tree), recs = at, g.records()
+    inputs = ledger.digest(name, cmd, g.plan.get("setup", ""), *limit, RESULTS, tree, target)
+    key = (name, side, code, inputs, flaky_count(recs, g.mid, name))
+    since = [int(r.get("n", 0)) for r in recs if r.get("t") == "resume"]
+    return key, job_of(g, key, sorted(since))
+
+
+def under_way(g: Gate, name: str, cmd: str, target: str, timeout: int) -> bool:
+    """This very run on the candidate has a result, or a job that has one or will."""
+    key, jobdir = place_of(g, name, cmd, "candidate", reading(g, g.top), target, timeout)
+    done = find_checkpoint(g.records(), key)
+    return bool(done) or job_state(jobdir)[0] in ("queued", "running", "done")
+
+
 def checkpoint(
-    g: Gate, name: str, cmd: str, side: str, wt: Path, heavy: bool = True,
+    g: Gate, name: str, cmd: str, side: str, wt: Path, target: str, heavy: bool = True,
     timeout: int = TEST_TIMEOUT,
 ) -> dict[str, Any] | None:  # fmt: skip
     """The ledger checkpoint of `cmd` on this side at this code SHA: read it, else start the
     detached run (once; a lost one again) and return None while it runs."""
-    code = g.code(wt)
+    head, code, tree = at = reading(g, wt)  # once: the key and the job are of the same commit
     if code is None:
         return None
     recs = g.records()
-    # another limit is another run: a TIMEOUT under the old one says nothing under the new one
-    limit = [timeout] if timeout != TEST_TIMEOUT else []
-    inputs = ledger.digest(name, cmd, g.plan.get("setup", ""), *limit)
-    nonce = flaky_count(recs, g.mid, name)
-    if rec := find_checkpoint(recs, (name, side, code, inputs, nonce)):
+    key, jobdir = place_of(g, name, cmd, side, at, target, timeout)
+    if rec := find_checkpoint(recs, key):
         return rec
-    since = [int(r.get("n", 0)) for r in recs if r.get("t") == "resume"]
-    jobdir = job_of(g, (name, side, code, inputs, nonce), sorted(since))
+    inputs, nonce = key[3], key[4]
     state_, res, text = job_state(jobdir)
     if state_ == "lost" and died_twice(jobdir):
         return {"env": True, "died": True, "result": "FAIL", "tail": DIED_TWICE}
@@ -758,7 +803,7 @@ def checkpoint(
         launch_job(
             jobdir, cmd, wt,
             {"repo": str(g.top), "suite": f"{name} {side}"} if heavy else None,
-            sha=_out(wt, "rev-parse", "HEAD"),
+            sha=head,
             timing={"dir": str(g.state_dir), "change": g.slug, "M": g.mid,
                     "digest": jobdir.name, "name": name, "step": g.step},
             timeout=timeout,
@@ -767,21 +812,25 @@ def checkpoint(
     if state_ != "done":
         g.live.add(jobdir)
         return None
-    if res.get("stale"):  # the checkout moved under the run: nothing certified, run again
+    # the checkout moved under the run: nothing certified, run again
+    if res.get("stale") or res.get("tree") != tree:
         shutil.rmtree(jobdir, ignore_errors=True)
         return None
     result = "TIMEOUT" if res["timedOut"] else "PASS" if res["rc"] == 0 else "FAIL"
     ids = dict(compare.diagnostics(text, wt)) if result == "FAIL" else {}
-    env = result == "FAIL" and env_failure(ENV_FAIL, text, wt)
+    crash = result == "FAIL" and COMPILER_CRASH in text
+    env = crash or (result == "FAIL" and env_failure(ENV_FAIL, text, wt))
     if env:  # the finished run is not kept either, or the next call would read the same failure
         shutil.rmtree(jobdir, ignore_errors=True)
     rec = {
         "t": "checkpoint", "suite": name, "side": side, "codeSha": code, "inputHash": inputs,
         "nonce": nonce, "result": result, "ids": ids,
-        "partial": result == "FAIL" and compare.partial(text),
+        "partial": result == "FAIL" and (by_signal(res["rc"]) or compare.partial(text)),
         "errs": compare.error_lines(text, wt) if result == "FAIL" else [],
         "tail": "\n".join(text.splitlines()[-40:])[-6000:], **({"env": True} if env else {}),
     }  # fmt: skip
+    if crash:  # last, where a long stack dump cannot push it out
+        rec["tail"] += f"\n{CRASHED}"
     return g.kit.change.add(rec)
 
 
@@ -795,7 +844,7 @@ def judge(cand: dict[str, Any], base: dict[str, Any]) -> tuple[str, str]:
     if base["result"] == "PASS":
         return "fail", ""
     if cand.get("partial") or base.get("partial"):
-        return "inconclusive", "the output is a partial failure list (a fail-fast run)"
+        return "inconclusive", "a run broke off or stopped at its first failure"
     if any(k.startswith(("goname:", "heading:")) for k in cand["ids"]):
         return "inconclusive", "a test failure came with no location or message"
     if NO_PROJECT.search(cand.get("tail", "")) and NO_PROJECT.search(base.get("tail", "")):
@@ -823,7 +872,7 @@ def check_one(
     one of ok|pre|fail|pending|inconclusive|env|died. For env the note names the side."""
     if g.code(g.top) is None:  # no job could ever start: polling it would never end
         return "fail", f"the candidate checkout {g.top} has no readable HEAD", []
-    cand = checkpoint(g, name, cmd, "candidate", g.top, timeout=timeout)
+    cand = checkpoint(g, name, cmd, "candidate", g.top, target, timeout=timeout)
     if cand is None:
         return "pending", "", []
     if cand.get("env"):
@@ -835,7 +884,7 @@ def check_one(
         return "fail", why, cand["tail"].splitlines()
     if g.code(bw) is None:
         return "fail", f"the baseline worktree {bw} has no readable HEAD", cand["tail"].splitlines()
-    base = checkpoint(g, name, cmd, "base", bw, timeout=timeout)
+    base = checkpoint(g, name, cmd, "base", bw, target, timeout=timeout)
     if base is None:
         return "pending", "", []
     if base.get("env"):
@@ -954,13 +1003,22 @@ def evaluate(g: Gate) -> GateResult:
     ok, why = rule_test_ok(g, st)
     if not ok:
         res.fail("ruletest", why)
-    code, died = g.code(g.top), False
+    code, died = g.code(g.top), ""
     # a suite that starts now would still run while a builder repairs what already failed
-    for suite in [] if g.docs_only or res.failed else suites_of(g):
+    suites = [] if g.docs_only or res.failed else suites_of(g)
+    # what failed last runs first; the others start only when it is good on this very code
+    first = [s for s in suites if failed_last(recs, str(s["name"]))]
+    for suite in [*first, *(s for s in suites if s not in first)]:
         name, cmd = str(suite["name"]), str(suite["cmd"])
+        if first and suite not in first and (res.pending or res.failed):
+            if not under_way(g, name, cmd, target, suite_timeout(suite)):
+                res.lines.append(f"GATE tests NOT RUN {name}: what failed last comes first")
+                continue
         verdict, note, tail = check_one(g, name, cmd, target, suite_timeout(suite))
         if verdict == "env" and retry_setup(g, name, note, code, target):
             verdict = "pending"  # the plan's setup ran again: both sides run fresh
+        elif verdict == "env" and CRASHED in tail:  # again: a person looks, no builder
+            verdict = "died"
         if verdict == "pending":
             res.pending = True
             res.lines.append(f"GATE tests PENDING {name}")
@@ -973,8 +1031,9 @@ def evaluate(g: Gate) -> GateResult:
             res.fail("tests", f"{name}: the {note} checkout lacks what the plan's setup installs")
             res.lines += tail
         elif verdict == "died":  # `checks.ENV_SIGNATURES` parks on these words
-            died = True
-            res.fail("tests", f"{name}: {tail[0]}")
+            died = tail[-1]
+            res.fail("tests", f"{name}: {died}")
+            res.lines += tail[:-1]
         elif verdict == "inconclusive":
             n = flaky_count(g.records(), g.mid, name, resumed(g.records())) + 1
             if n > FLAKY_RERUNS:
@@ -998,6 +1057,7 @@ def evaluate(g: Gate) -> GateResult:
             res.lines += tail
     if died:  # nothing another suite still shows changes that
         res.pending = False
+        res.lines.append(died)  # the step's log keeps the last lines only
     if res.failed:
         res.code = 1
     elif res.pending:

@@ -29,7 +29,7 @@ from factory_engine.leftovers import generated, git, is_output, main_checkout
 from factory_engine.record import RunRecord
 from factory_engine.runs import current_runs, list_runs
 from factory_engine.schema import DONE
-from factory_engine.stepkit import receipts
+from factory_engine.stepkit import standing
 from factory_engine.store import GitRefStore
 
 Runs = list[tuple[str, RunRecord]]
@@ -165,13 +165,12 @@ def _driven(rec: RunRecord | None) -> bool:
 
 def landed(key: str, path: Path, recs: list[dict[str, Any]]) -> bool:
     """The milestone's merge stands in the ledger and holds everything `path` is at."""
-    if not receipts.merged(recs, key):
+    now = standing.milestone(recs, key)
+    if now.state != standing.MERGED:
         return False
     if path.exists() and leftovers.why_no_git(path):
         return True  # no checkout any more, so at nothing: `unsaved` looks at each file of it
-    row = [r for r in recs if r.get("t") == "merged" and r.get("M") == key][-1]
-    merged = str(row.get("headSha") or row.get("sha") or "")
-    return bool(merged) and git(path, "merge-base", "--is-ancestor", "HEAD", merged).returncode == 0
+    return bool(now.at) and git(path, "merge-base", "--is-ancestor", "HEAD", now.at).returncode == 0
 
 
 def plan(repo: Path, run: str, runs: Runs, over: bool, idle: bool = True) -> Plan:
@@ -182,7 +181,8 @@ def plan(repo: Path, run: str, runs: Runs, over: bool, idle: bool = True) -> Pla
     out, recs, main = Plan(), ledger.read(repo, slug), main_checkout(repo)
     by_id = dict(runs)
     done = [k for k in _keys(run, runs) if k != "release" and (
-        r.status == DONE if (r := by_id.get(f"{run}/{k}")) else receipts.merged(recs, k)
+        r.status == DONE if (r := by_id.get(f"{run}/{k}"))
+        else standing.milestone(recs, k).state == standing.MERGED
     )]  # fmt: skip  # one that was built before the engine took the run over has no record
     for path, key in folders(repo, run, runs):
         if by_gone := leftovers.GONE.search(path.name):

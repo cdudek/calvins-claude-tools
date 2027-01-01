@@ -215,6 +215,24 @@ class Tracker(ABC):
         default (nothing found) is the fake of a tracker that cannot search."""
         return []
 
+    def made(self, mark: str) -> str | None:
+        """The open issue whose body holds the engine's `mark`: one it made before a stop kept it
+        from writing the number down. A search index that lags is no answer here."""
+        return next((i.id for i in self.find_open(mark)), None)
+
+    def asked(self, run_issue: str, mark: str) -> str | None:
+        """The issue that already holds the question with this `mark`; the default looks at the
+        comments of the run issue, where `ask` puts it, then for an issue of its own."""
+        if any(mark in c.body for c in self.comments(run_issue)):
+            return run_issue
+        mine = f"Run issue: {run_issue}"  # another repository can ask the same in this tracker
+        return next((i.id for i in self.find_open(mark) if mine in i.body.splitlines()), None)
+
+    def link_child(self, issue_id: str, parent: str, blocked_by: Sequence[str]) -> None:
+        """Finish a child issue whose making was cut off after the issue itself. Nothing to do
+        where `create_child` is one write."""
+        return None
+
     def list_ready(self) -> list[Issue]:
         """Open `factory:ready` issues with no open blocker, in ascending id order."""
         return [i for i in self._open_with_state("ready") if not self.blockers(i.id)]

@@ -12,6 +12,7 @@ from typing import Any
 from factory_engine import cli_owner, repos
 from factory_engine.runs import (
     age,
+    beyond,
     current_runs,
     events_of,
     list_runs,
@@ -31,7 +32,9 @@ def run_rows(repo: Path, now: float) -> list[dict[str, str]]:
             "repo": repo.resolve().name, "run": run_id.split("/")[0],
             "milestone": milestone_of(run_id),
             "step": rec.current or "",
-            "state": f"interrupted: {resume}" if resume else rec.status,
+            "state": f"interrupted: {resume}"
+            if resume
+            else beyond(repo, run_id, rec) or rec.status,
             "age": age(now - rec.started) if rec.status not in ("done", "ready") else "",
             "cost": f"${cost:.2f}" if cost else "",
         })  # fmt: skip

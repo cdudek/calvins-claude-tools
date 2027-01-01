@@ -158,4 +158,7 @@ def _supervise(
         kill_group(pgid, grace=0.0)
         for t in threads:
             t.join(1.0)
+    if proc.returncode:
+        with lock:
+            log.write(f"[engine] exit {proc.returncode}\n")
     return ChildResult(proc.returncode, "".join(out["stdout"]), "".join(out["stderr"]), timeout)

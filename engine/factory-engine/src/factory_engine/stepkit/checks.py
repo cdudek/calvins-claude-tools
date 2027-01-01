@@ -40,6 +40,7 @@ ENVIRONMENT = "environment:"  # a park reason's first word when the machine, not
 _PARKED_ENV = re.compile(r"(?:^|[:>] )environment: ")  # also when a parent run carries a child's
 _PLAYWRIGHT = "npx playwright install chromium"
 _LOGIN = "gcloud auth login"
+COMPILER_CRASH = "Please submit a bug report (https://swift.org"  # Swift says it of itself
 # What the machine says when it, not the code, failed: (signature, the one-line fix where known).
 # A failing suites, verify or gate output that holds one is parked, never sent to a builder.
 ENV_SIGNATURES: tuple[tuple[str, str], ...] = (
@@ -54,6 +55,7 @@ ENV_SIGNATURES: tuple[tuple[str, str], ...] = (
     ("gcloud auth login", _LOGIN),
     ("Reauthentication required", _LOGIN),
     ("not logged in", "log in to the CLI the check names"),
+    (COMPILER_CRASH, "build again; if it crashes again, find the file it dies on"),
     ("ended twice without a result", "see what ends it (a restart, too little memory)"),
 )
 _ENV_RX = tuple((re.compile(re.escape(sig), re.I), sig, fix) for sig, fix in ENV_SIGNATURES)
@@ -406,6 +408,9 @@ def _in_fresh_tree(
                 text += _verdict(out, cmd, _red_on_base(kit, base, setup, c))
             out.failed.append((cmd, rc, text))
         out.env = bool(env) and all(env)  # a code failure beside it is still the builder's
+        if out.env:  # named last: only the end of a long output is passed on
+            out.failed = [(cmd, rc, f"{text.rstrip()}\n({hit[0]})" if (hit := environment(text))
+                           else text) for cmd, rc, text in out.failed]  # fmt: skip
         out.transcript = "\n".join(log)
         leftovers.note_generated(wt)
     finally:

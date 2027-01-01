@@ -37,6 +37,7 @@ from typing import Any
 from unittest.mock import patch
 
 from factory_engine import ledger
+from factory_engine.context import RunContext
 from factory_engine.ports import Result, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.stepkit import receipts
@@ -50,17 +51,28 @@ LIMIT = 900.0  # seconds one try may take; an undisturbed build is done in one
 
 # The number of a write is its line in `writes`; `keep` lists the ones to copy, one a line.
 NOTE = """
+refs() {  # what a git command that runs beside the copy would change in it
+  (cd "$R/app/.git" 2>/dev/null && find refs worktrees packed-refs HEAD -type f \\
+    -exec cksum {} + 2>/dev/null | sort)
+}
+copy() {  # `cp -c` is a Mac's; no git command starts meanwhile, and one under way ends first
+  was=$(refs)
+  cp -cpR "$R" "$c" 2>/dev/null || { rm -rf "$c"; cp -a "$R" "$c" 2>> "$R.cut/why"; } || return 1
+  [ "$was" = "$(refs)" ]
+}
 note() {
   until mkdir "$R.lock" 2>/dev/null; do sleep 0.05; done  # one at a time: a number, then its copy
   echo "$1" >> "$R/writes"
   n=$(wc -l < "$R/writes" | tr -d ' ')
   if grep -qx "$n" "$R/keep"; then
     c="$R.cut/$n" t=0  # a file another part of the build removes meanwhile ends a copy: afresh
-    until cp -cpR "$R" "$c" 2>/dev/null || { rm -rf "$c"; cp -a "$R" "$c" 2>> "$R.cut/why"; }; do
+    mkdir "$R.still"
+    until copy; do
       rm -rf "$c"; t=$((t + 1))
       [ $t -lt 5 ] || { echo "$n" >> "$R.cut/failed"; break; }
       sleep 0.2
     done
+    rmdir "$R.still"
   fi
   rmdir "$R.lock"
 }
@@ -68,6 +80,7 @@ note() {
 GIT = """#!/bin/sh
 R=@ROOT@
 @NOTE@
+while [ -d "$R.still" ]; do sleep 0.05; done
 @GIT@ "$@"; rc=$?
 if [ $rc = 0 ]; then
   while [ "$1" = -C ] || [ "$1" = -c ]; do shift 2; done
@@ -174,15 +187,24 @@ class DiskTracker(FakeTracker):
         return write
 
 
-class Billed(Scripted):
-    """The scripted agents, with a bill: one line for each answer an agent finished."""
+def write_transcript(log: Path, res: Result) -> None:
+    said = {"type": "result", "subtype": "success",
+            "result": f"<result>{json.dumps(res.output)}</result>"}  # fmt: skip
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(f"$ claude -p\n{json.dumps(said)}\n")
 
-    def __init__(self, root: Path) -> None:
+
+class Billed(Scripted):
+    """The scripted agents, with a bill: one line for each answer an agent finished. As the real
+    ones do, they leave their words in the call's log before the engine hears of them."""
+
+    def __init__(self, root: Path, ctx: RunContext) -> None:
         super().__init__(answer(PASSING, NEEDS_LIMIT), buggy=True)
-        self.root = root
+        self.root, self.ctx = root, ctx
 
     def run(self, call: StepCall) -> Result:
         res = super().run(call)
+        write_transcript(self.ctx.log_path(call), res)
         what = f"{call.role or call.name} {call.step} {call.inputs.get('kind') or ''}".strip()
         with (self.root / "bill").open("a") as f:
             f.write(what + "\n")
@@ -197,13 +219,14 @@ def drive(root: Path) -> int:
     from factory_engine.loader import SHIPPED, load_stepdefs
     from factory_engine.portset import PortSet
 
-    repo, tracker, agent = root / "app", DiskTracker.at(root), Billed(root)
+    repo, tracker = root / "app", DiskTracker.at(root)
     defs = load_stepdefs(SHIPPED / "steps")
     cfg = TrackerConfig(type="github", owner="owner")
     real = PortSet.real  # a resume has no parameter for the agents: every port set gets these
     heard = io.StringIO()
     with (
-        patch.object(PortSet, "real", lambda ctx, plan, defs, _=None: real(ctx, plan, defs, agent)),
+        patch.object(PortSet, "real", lambda ctx, plan, defs, _=None:
+                     real(ctx, plan, defs, Billed(root, ctx))),
         patch.object(cli_go, "open_tracker", lambda repo: tracker),
         patch("factory_engine.questions.take_default", lambda r, q: False),
         patch("factory_engine.ready._free", lambda path: 1 << 50),

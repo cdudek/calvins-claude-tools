@@ -64,7 +64,7 @@ def test_a_milestone_pr_that_passes_local_ci_is_merged_here_never_armed() -> Non
     assert not calls(sh, "gh", "pr", "checks")  # the billing-failed rows are never read
     (comment,) = calls(sh, "gh", "pr", "comment")
     assert "PASS" in comment[-1] and "make ci" in comment[-1]
-    assert [r["t"] for r in leg.recs][-2:] == ["local-ci", "merged"]
+    assert [r["t"] for r in leg.recs if r["t"] != "out"][-2:] == ["local-ci", "merged"]
 
 
 def test_a_release_pr_that_passes_local_ci_stays_open_for_the_owner() -> None:

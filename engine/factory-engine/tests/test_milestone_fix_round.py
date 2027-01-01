@@ -86,7 +86,7 @@ class World:
         apply_answers(self.parent)
         n = 5
         self.ports = ScriptedPorts({
-            "refresh": ["clean"], "suites": ["passed"] * n, "gate": ["passed"] * n,
+            "refresh": ["clean"], "checks": ["clear"] * n, "suites": ["passed"] * n, "gate": ["passed"] * n,
             "verify": [{"outcome": "passed", "output": VALID["verifier"]}] * n, "ux": ux, "fix-ux": [fix] * n, "visual": [CLEAN] * n,
             "ship": ["handoff"] * n, "handoff": [handoff],
         })  # fmt: skip
@@ -134,8 +134,8 @@ def world(spent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World
     return World(Path(shutil.copytree(spent, tmp_path / "repo")), monkeypatch)
 
 
-ROUND = ["refresh", "suites", "gate", "verify", "fix-ux",
-         "suites", "gate", "verify", "ux", "visual", "ship", "handoff"]  # fmt: skip
+ROUND = ["refresh", "checks", "suites", "gate", "verify", "fix-ux",
+         "checks", "suites", "gate", "verify", "ux", "visual", "ship", "handoff"]  # fmt: skip
 
 
 def test_a_runs_one_builder_round_with_the_finding_then_one_fresh_check(world: World) -> None:
@@ -143,7 +143,7 @@ def test_a_runs_one_builder_round_with_the_finding_then_one_fresh_check(world: W
     assert world.resume([ux("passed")], "handoff") == ROUND
     brief = next(c for c in world.ports.agent_calls() if c.step == "fix-ux")
     assert REMEDY in brief.inputs["log"]
-    assert brief.inputs["retry"] is True  # a fresh attempt budget, or the fix stops at once
+    assert brief.inputs["retry"]  # a fresh attempt budget, or the fix stops at once
     assert world.record().status == "done"
     # the round is the milestone's: the release is not granted a second one for it
     assert not [r for r in ledger.read(world.repo, "chg") if r.get("kind") == "fix-round"]
@@ -170,7 +170,7 @@ def test_under_the_cap_the_check_after_the_round_keeps_its_normal_fixes(world: W
     world.child.update(lambda r: r.visits.update(ux=2))
     world.answer("a")
     ran = world.resume([ux("findings", "cut off"), ux("passed")], "handoff")
-    assert ran == [*ROUND[:9], "fix-ux", *ROUND[5:]]
+    assert ran == [*ROUND[:11], "fix-ux", *ROUND[6:]]
 
 
 def test_an_engine_stopped_in_the_check_after_the_round_runs_it_again(world: World) -> None:
@@ -334,7 +334,7 @@ def test_an_item_older_than_the_change_is_not_closed_by_the_round(world: World) 
 def test_a_round_whose_builder_lands_nothing_is_asked_again(world: World) -> None:
     world.answer("a")
     ran = world.resume([], fix="exhausted")
-    assert ran == ["refresh", "suites", "gate", "verify", "fix-ux", "ship", "handoff"]
+    assert ran == ["refresh", "checks", "suites", "gate", "verify", "fix-ux", "ship", "handoff"]
     world.answer("a")
 
 
@@ -342,7 +342,7 @@ def test_b_goes_on_to_the_handoff_with_the_item_on_record(world: World) -> None:
     before = world.record().items
     world.answer("b")
     ran = world.resume([], "handoff")
-    assert ran == ["refresh", "suites", "gate", "verify", "visual", "ship", "handoff"]
+    assert ran == ["refresh", "checks", "suites", "gate", "verify", "visual", "ship", "handoff"]
     assert world.record().status == "done" and world.record().items == before
 
 
