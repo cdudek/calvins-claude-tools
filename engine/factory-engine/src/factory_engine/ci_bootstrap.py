@@ -445,10 +445,14 @@ def enable_auto_merge(sh: Shell, gh: Repo, repo: Path) -> str:
     return "" if rc == 0 else f"could not enable auto-merge on the repo: {said.strip()[-160:]}"
 
 
-def arm_auto_merge(sh: Shell, cwd: Path, pr: str) -> str:
-    """`gh pr merge --squash --auto` on a PR the factory opened; a line only when it is refused
-    (the PR then waits for the owner, as it did before)."""
-    rc, said = sh.run(["gh", "pr", "merge", pr, "--squash", "--auto"], cwd)
+def arm_auto_merge(sh: Shell, cwd: Path, pr: str, rev: str) -> str:
+    """`gh pr merge --squash --auto` on a PR the factory opened, for the commit `rev` it made
+    there; a line only when it is refused (the PR then waits for the owner, as it did before)."""
+    rc, said = sh.run(["git", "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], cwd)
+    if not (head := said.strip()) or rc:
+        return f"auto-merge was not asked for on {pr}, merge it yourself: its commit is not here"
+    arm = ["gh", "pr", "merge", pr, "--squash", "--auto", "--match-head-commit", head]
+    rc, said = sh.run(arm, cwd)
     return (
         ""
         if rc == 0
@@ -490,7 +494,7 @@ def open_pr(sh: Shell, gh: Repo, repo: Path, checks: list[str], auto_merge: bool
     rows = _json(listed) if rc == 0 else None
     if isinstance(rows, list) and rows:
         url = str(rows[0].get("url"))
-        if auto_merge and not arm_auto_merge(sh, repo, url):
+        if auto_merge and not arm_auto_merge(sh, repo, url, f"refs/heads/{BRANCH}"):
             return f"CI bootstrap PR is open, merging when CI is green: {url}"
         return f"CI bootstrap PR is open, merge it: {url}"
     tmp = Path(tempfile.mkdtemp(prefix="factory-ci-"))
@@ -519,7 +523,7 @@ def open_pr(sh: Shell, gh: Repo, repo: Path, checks: list[str], auto_merge: bool
                 return f"CI bootstrap failed ({argv[0]} {argv[1]}): {said.strip()[-200:]}"
         url = next((x for x in said.split() if x.startswith("http")), "")
         if auto_merge and url:  # its own title passes its own check: it merges when CI is green
-            refused = arm_auto_merge(sh, wt, url)
+            refused = arm_auto_merge(sh, wt, url, "HEAD")
             if not refused:
                 return f"opened the CI bootstrap PR, merging when CI is green: {url}"
             return f"opened the CI bootstrap PR: {url}; {refused}"

@@ -181,7 +181,8 @@ def test_repo_proposal_is_a_pr_on_its_own_branch_armed_for_auto_merge(repo: Path
     assert out == [f"finding|standards|core STR-6|src/mod/*.ts: PR {URL}, merging when CI is green"]
     create, merge = gh.calls
     assert create[:3] == ["gh", "pr", "create"] and "--draft" not in create  # a draft cannot merge
-    assert merge == ["gh", "pr", "merge", URL, "--squash", "--auto"]
+    pushed = git(repo, "rev-parse", "factory-improve/2027-01-01-1")
+    assert merge == ["gh", "pr", "merge", URL, "--squash", "--auto", "--match-head-commit", pushed]
     body = create[create.index("--body") + 1]
     assert "r1, r2" in body and "**Score:**" in body and "src/mod/a.ts:4" in body
     assert git(repo, "ls-remote", "--heads", "origin", "factory-improve/2027-01-01-1")

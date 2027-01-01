@@ -197,6 +197,8 @@ class Gh:
             return (1, "HTTP 403: upgrade") if verb in refused else (0, "{}")
         if argv[:3] == ["gh", "pr", "list"]:
             return 0, json.dumps(h.get("open", []))
+        if argv[:2] == ["git", "rev-parse"]:  # the commit the factory made on its own branch
+            return (0, "c" * 40 + "\n") if h.get("own", True) else (1, "")
         if argv[:3] == ["git", "worktree", "add"] and h.get("src"):  # the base's files
             shutil.copytree(h["src"], argv[-2], dirs_exist_ok=True)
         if argv[:2] == ["git", "add"] and cwd is not None:

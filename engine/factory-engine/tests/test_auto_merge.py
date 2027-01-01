@@ -155,14 +155,21 @@ def test_the_bootstrap_pr_is_armed_for_auto_merge(tmp_path: Path) -> None:
     sh = CiGh(src=js_cargo(tmp_path))
     lines = ci.ensure(tmp_path, sh, out=lambda _: None)
     assert merges(sh) == [
-        ["gh", "pr", "merge", "https://github.com/o/r/pull/9", "--squash", "--auto"]
-    ]
+        ["gh", "pr", "merge", "https://github.com/o/r/pull/9", "--squash", "--auto",
+         "--match-head-commit", "c" * 40]
+    ]  # fmt: skip
     assert "merging when CI is green" in lines[-1]
 
 
 def test_an_open_bootstrap_pr_is_armed_too_and_false_leaves_it(tmp_path: Path) -> None:
     sh = CiGh(open=[{"url": "https://github.com/o/r/pull/4"}])
     assert "merging when CI is green" in ci.ensure(tmp_path, sh, out=lambda _: None)[-1]
+    assert merges(sh)[0][-2:] == ["--match-head-commit", "c" * 40]
+    assert ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{ci.BRANCH}^{{commit}}"] in (
+        sh.calls
+    )
+    sh = CiGh(open=[{"url": "https://github.com/o/r/pull/4"}], own=False)  # not this clone's work
+    assert "merge it" in ci.ensure(tmp_path, sh, out=lambda _: None)[-1] and not merges(sh)
     off(tmp_path)
     sh = CiGh(open=[{"url": "https://github.com/o/r/pull/4"}])
     assert "merge it" in ci.ensure(tmp_path, sh, out=lambda _: None)[-1] and not merges(sh)
